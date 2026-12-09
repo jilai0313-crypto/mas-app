@@ -96,6 +96,7 @@ def main():
         f"Section: {section}\n"
         f"Description: {desc}\n"
         f"Filename: debs/{deb_filename}\n"
+        f"Installed-Size: {ctrl.get('Installed-Size', '1200')}\n"
         f"Size: {size}\n"
         f"MD5sum: {md5}\n"
         f"SHA1: {sha1}\n"

@@ -33,75 +33,41 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           ln -s "$SDK_PATH" "$HOME/theos/sdks/$SDK_NAME"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-          echo "Linked SDK: $SDK_PATH"
 
-      - name: Prepare build workspace (supports nested SysLocSim/ or flat repo root)
+      - name: Prepare build workspace & unique build version
         run: |
           rm -rf build_src
-          if [ -d "SysLocSim" ] && [ -f "SysLocSim/Makefile" ]; then
-            cp -R SysLocSim build_src
-          else
-            mkdir -p build_src/Resources build_src/layout/DEBIAN
-            cp -f *.h *.m Makefile control entitlements.plist build_src/ 2>/dev/null || true
-            cp -f Info.plist AppIcon*.png build_src/Resources/ 2>/dev/null || true
-            cp -f postinst postrm build_src/layout/DEBIAN/ 2>/dev/null || true
-          fi
+          cp -R SysLocSim build_src
 
-          # 保底确保 entitlements.plist 完整存在，绝不缺失系统定位模拟权限
-          if [ ! -s "build_src/entitlements.plist" ]; then
-            cat > build_src/entitlements.plist << 'ENT_EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>com.apple.locationd.simulation</key>
-              <true/>
-              <key>com.apple.private.corelocation.simulation</key>
-              <true/>
-              <key>com.apple.locationd.preauthorized</key>
-              <true/>
-              <key>com.apple.locationd.effective_bundle</key>
-              <true/>
-              <key>com.apple.locationd.authorizeassets</key>
-              <true/>
-              <key>com.apple.locationd.status</key>
-              <true/>
-          </dict>
-          </plist>
-          ENT_EOF
-          fi
+          # 自动附加构建号（如 3.3.2-6），每次生成全新文件名，彻底消除 GitHub Pages CDN 缓存冲突
+          BASE_VER=$(grep -E '^Version:' build_src/control | awk '{print $2}' | tr -d '\r' | cut -d'-' -f1)
+          FULL_VER="${BASE_VER}-${GITHUB_RUN_NUMBER}"
+          sed -i '' "s/^Version:.*/Version: ${FULL_VER}/" build_src/control
+          echo "Building version: ${FULL_VER}"
 
-          if [ ! -f "build_src/layout/DEBIAN/postinst" ]; then
-            mkdir -p build_src/layout/DEBIAN
-            printf '#!/bin/sh\n/var/jb/usr/bin/uicache -p "/var/jb/Applications/SysLocSim.app"\nexit 0\n' > build_src/layout/DEBIAN/postinst
-          fi
-          if [ ! -f "build_src/layout/DEBIAN/postrm" ]; then
-            printf '#!/bin/sh\n/var/jb/usr/bin/uicache -u "/var/jb/Applications/SysLocSim.app"\nexit 0\n' > build_src/layout/DEBIAN/postrm
-          fi
           chmod +x build_src/layout/DEBIAN/postinst build_src/layout/DEBIAN/postrm
 
-      - name: Compile Rootless .deb & verify entitlements signature
+      - name: Compile Rootless .deb & sign with native codesign (iOS 17 DER entitlements)
         run: |
           cd build_src
           make clean
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
 
-          # 强校验：解压刚刚生成的 .deb，确认主二进制已真正签入 com.apple.locationd.simulation
           DEB_FILE=$(ls -t packages/*.deb | head -n 1)
-          rm -rf verify_deb && mkdir -p verify_deb
-          dpkg-deb -x "$DEB_FILE" verify_deb
-          BIN_PATH=$(find verify_deb -type f -name "SysLocSim" | head -n 1)
-          echo "Checking entitlements on: $BIN_PATH"
-          if ! ldid -e "$BIN_PATH" | grep -q "com.apple.locationd.simulation"; then
-            echo "Re-signing binary inside .deb with ldid -Sentitlements.plist..."
-            rm -rf repack_deb && mkdir -p repack_deb
-            dpkg-deb -R "$DEB_FILE" repack_deb
-            REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
-            ldid -Sentitlements.plist -Icom.research.syslocsim "$REPACK_BIN"
-            ldid -e "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
-            dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
-          fi
-          echo "Verified entitlements OK!"
+          rm -rf repack_deb && mkdir -p repack_deb
+          dpkg-deb -R "$DEB_FILE" repack_deb
+          REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
+
+          # 使用 macOS 原生 codesign 写入 iOS 17 必需的 XML + DER 双格式权限签名
+          codesign --force --sign - \
+            --entitlements entitlements.plist \
+            --identifier com.research.syslocsim \
+            --generate-entitlement-der \
+            "$REPACK_BIN"
+
+          # 强校验签名权限（未签入则直接中断构建）
+          codesign -d --entitlements - "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
+          dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
           ls -lh packages/
 
       - name: Package TrollStore .tipa
@@ -109,9 +75,14 @@ jobs:
           cd build_src
           VERSION=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           APP_DIR=$(find .theos -type d -name "SysLocSim.app" | head -n 1)
-          echo "Found app bundle: $APP_DIR (v$VERSION)"
-          ldid -Sentitlements.plist -Icom.research.syslocsim "$APP_DIR/SysLocSim"
-          ldid -e "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
+
+          codesign --force --sign - \
+            --entitlements entitlements.plist \
+            --identifier com.research.syslocsim \
+            --generate-entitlement-der \
+            "$APP_DIR/SysLocSim"
+          codesign -d --entitlements - "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
+
           rm -rf build_tipa
           mkdir -p build_tipa/Payload
           cp -R "$APP_DIR" build_tipa/Payload/SysLocSim.app
@@ -120,38 +91,13 @@ jobs:
 
       - name: Generate Sileo Rootless APT Repo & Download Page
         run: |
-          ICON_SRC="build_src/Resources/AppIcon1024x1024.png"
-          if [ ! -f "$ICON_SRC" ] && [ -f "AppIcon1024x1024.png" ]; then
-            ICON_SRC="AppIcon1024x1024.png"
-          fi
-          if [ -f "scripts/build_repo.py" ] && [ -f "web/index.html" ]; then
-            python3 scripts/build_repo.py \
-              --deb-dir build_src/packages \
-              --control build_src/control \
-              --icon "$ICON_SRC" \
-              --template web/index.html \
-              --out site
-          else
-            mkdir -p site/debs
-            cp -f build_src/packages/*.deb site/debs/
-            cp -f build_src/packages/*.tipa site/ 2>/dev/null || true
-            cp -f "$ICON_SRC" site/CydiaIcon.png 2>/dev/null || true
-            (cd site && dpkg-scanpackages -m debs > Packages && gzip -c -9 Packages > Packages.gz && bzip2 -c -9 Packages > Packages.bz2)
-            cat > site/Release << 'REL_EOF'
-          Origin: Mas Repo
-          Label: Mas Repo
-          Suite: stable
-          Version: 1.0
-          Codename: ios
-          Architectures: iphoneos-arm64
-          Components: main
-          Description: Mas Rootless Official Repo
-          REL_EOF
-          fi
-          if [ -f "$ICON_SRC" ] && [ ! -f "site/CydiaIcon.png" ]; then
-            cp -f "$ICON_SRC" site/CydiaIcon.png
-          fi
-          ls -lh site/
+          python3 scripts/build_repo.py \
+            --deb-dir build_src/packages \
+            --control build_src/control \
+            --icon build_src/Resources/AppIcon1024x1024.png \
+            --template web/index.html \
+            --out site
+          ls -lh site/ site/debs/
 
       - name: Upload build artifacts (.deb + .tipa)
         uses: actions/upload-artifact@v4
