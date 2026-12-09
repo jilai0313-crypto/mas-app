@@ -1,6 +1,10 @@
 Package: com.research.syslocsim
 Name: Mas
+<<<<<<< HEAD
 Version: 3.4.4
+=======
+Version: 3.4.3
+>>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
 Architecture: iphoneos-arm64
 Description: iOS Rootless 系统级全场景定位与拟真运动工具（v3.4 苹果连续曲率 R 角 UI、全局地点搜索、虚拟摇杆、定位自检仪、高级海拔/微漂参数、GPX/KML/GeoJSON 导入导出与50圈有机变异）
 Maintainer: Developer

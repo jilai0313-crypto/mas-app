@@ -21,7 +21,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+<<<<<<< HEAD
       - name: Install Debian/Kali build dependencies
+=======
+      - name: Install Theos build tools (ldid-procursus & dpkg)
+>>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
         run: |
           sudo apt-get update
           sudo apt-get install -y bash curl wget sudo build-essential pkg-config fakeroot git perl unzip zip xz-utils dpkg python3 ca-certificates file libxml2 libzstd1 zlib1g libssl-dev libplist-dev libplist++-dev
@@ -31,6 +35,7 @@ jobs:
             fi
           fi
 
+<<<<<<< HEAD
       - name: Setup Linux Theos + iOSToolchain + Procursus ldid + iPhoneOS16.5.sdk
         run: |
           export THEOS="$HOME/theos"
@@ -79,11 +84,36 @@ jobs:
           echo "$THEOS/bin" >> "$GITHUB_PATH"
           echo "$THEOS/toolchain/linux/iphone/bin" >> "$GITHUB_PATH"
 
+=======
+      - name: Setup Theos with pinned iOS 16 SDK (matching Kali)
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          mkdir -p "$HOME/theos/sdks"
+
+          if git clone --depth 1 https://github.com/theos/sdks.git /tmp/theos-sdks 2>/dev/null; then
+            PINNED_SDK=$(ls -d /tmp/theos-sdks/iPhoneOS16*.sdk /tmp/theos-sdks/iPhoneOS15*.sdk 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$PINNED_SDK" ] && [ -d "$PINNED_SDK" ]; then
+              cp -R "$PINNED_SDK" "$HOME/theos/sdks/"
+              echo "Using pinned Theos SDK: $(basename "$PINNED_SDK")"
+            fi
+          fi
+
+          if [ -z "$(ls -A "$HOME/theos/sdks" 2>/dev/null)" ]; then
+            SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+            SDK_NAME="$(basename "$SDK_PATH")"
+            ln -s "$SDK_PATH" "$HOME/theos/sdks/$SDK_NAME"
+            echo "Fallback to Xcode SDK: $SDK_NAME"
+          fi
+
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+>>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
       - name: Prepare build workspace & sync version metadata
         run: |
           rm -rf build_src
           cp -R SysLocSim build_src
 
+<<<<<<< HEAD
           python3 - << 'PY'
           import os, plistlib, re
 
@@ -116,10 +146,35 @@ jobs:
           done
 
       - name: Compile Rootless .deb & enforce root:root (0:0) ownership + ldid entitlements
+=======
+          BASE_VER=$(grep -E '^Version:' build_src/control | awk '{print $2}' | tr -d '\r' | cut -d'-' -f1)
+          FULL_VER="${BASE_VER}-${GITHUB_RUN_NUMBER}"
+          sed -i '' "s/^Version:.*/Version: ${FULL_VER}/" build_src/control
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${BASE_VER}" build_src/Resources/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" build_src/Resources/Info.plist
+          echo "Building version: ${FULL_VER}"
+
+          for s in build_src/layout/DEBIAN/prerm build_src/layout/DEBIAN/postinst build_src/layout/DEBIAN/postrm; do
+            if [ -f "$s" ]; then
+              tr -d '\r' < "$s" > "${s}.lf" && mv "${s}.lf" "$s"
+              chmod 0755 "$s"
+            fi
+          done
+
+      - name: Compile Rootless .deb & sign with ldid-procursus (classic ld64 layout)
+>>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
         run: |
           cd build_src
           make clean
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+
+          EXTRA_LD=""
+          if printf 'int main(void){return 0;}\n' | xcrun --sdk iphoneos clang -arch arm64 -Wl,-ld_classic -x c - -o /tmp/test_ld_classic 2>/dev/null; then
+            EXTRA_LD="-Wl,-ld_classic"
+            echo "Enabled classic ld64 linker (-Wl,-ld_classic) to match Kali cctools layout"
+          fi
+          rm -f /tmp/test_ld_classic
+
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless EXTRA_LDFLAGS="$EXTRA_LD"
 
           DEB_FILE=$(ls -t packages/*.deb | head -n 1)
           rm -rf repack_deb && mkdir -p repack_deb
@@ -131,10 +186,14 @@ jobs:
           ldid -Sentitlements.plist -Icom.research.syslocsim "$REPACK_BIN"
           ldid -e "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
           ldid -e "$REPACK_BIN" | grep -q "com.apple.private.corelocation.simulation"
+<<<<<<< HEAD
 
           # 强制 --root-owner-group (0:0)，防止非 root CI 账号把 /var/jb/Applications/SysLocSim.app 打包成 uid=501/1001
           dpkg-deb --root-owner-group -Zgzip -b repack_deb "$DEB_FILE"
           dpkg-deb -c "$DEB_FILE"
+=======
+          dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
+>>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
           ls -lh packages/
 
       - name: Package TrollStore .tipa
