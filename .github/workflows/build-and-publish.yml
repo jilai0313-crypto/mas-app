@@ -22,7 +22,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Theos build tools (ldid & dpkg)
-        run: brew install ldid dpkg
+        run: |
+          brew install ldid dpkg
 
       - name: Setup Theos with native Xcode iPhoneOS SDK
         run: |
@@ -32,8 +33,9 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           ln -s "$SDK_PATH" "$HOME/theos/sdks/$SDK_NAME"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "Linked SDK: $SDK_PATH"
 
-      - name: Auto-organize project directory
+      - name: Prepare build workspace (supports nested SysLocSim/ or flat repo root)
         run: |
           rm -rf build_src
           if [ -d "SysLocSim" ] && [ -f "SysLocSim/Makefile" ]; then
@@ -42,127 +44,122 @@ jobs:
             mkdir -p build_src/Resources build_src/layout/DEBIAN
             cp -f *.h *.m Makefile control entitlements.plist build_src/ 2>/dev/null || true
             cp -f Info.plist AppIcon*.png build_src/Resources/ 2>/dev/null || true
-            cp -f Resources/Info.plist Resources/AppIcon*.png build_src/Resources/ 2>/dev/null || true
+            cp -f postinst postrm build_src/layout/DEBIAN/ 2>/dev/null || true
           fi
-          mkdir -p build_src/layout/DEBIAN
-          cat << 'EOF' > build_src/layout/DEBIAN/postinst
-          #!/bin/sh
-          set -e
-          APP_PATH="/var/jb/Applications/SysLocSim.app"
-          if [ -x "/var/jb/usr/bin/uicache" ]; then
-            /var/jb/usr/bin/uicache -p "$APP_PATH" || true
-          elif command -v uicache >/dev/null 2>&1; then
-            uicache -p "$APP_PATH" || true
+
+          # 保底确保 entitlements.plist 完整存在，绝不缺失系统定位模拟权限
+          if [ ! -s "build_src/entitlements.plist" ]; then
+            cat > build_src/entitlements.plist << 'ENT_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>com.apple.locationd.simulation</key>
+              <true/>
+              <key>com.apple.private.corelocation.simulation</key>
+              <true/>
+              <key>com.apple.locationd.preauthorized</key>
+              <true/>
+              <key>com.apple.locationd.effective_bundle</key>
+              <true/>
+              <key>com.apple.locationd.authorizeassets</key>
+              <true/>
+              <key>com.apple.locationd.status</key>
+              <true/>
+          </dict>
+          </plist>
+          ENT_EOF
           fi
-          exit 0
-          EOF
-          cp build_src/layout/DEBIAN/postinst build_src/layout/DEBIAN/postrm
+
+          if [ ! -f "build_src/layout/DEBIAN/postinst" ]; then
+            mkdir -p build_src/layout/DEBIAN
+            printf '#!/bin/sh\n/var/jb/usr/bin/uicache -p "/var/jb/Applications/SysLocSim.app"\nexit 0\n' > build_src/layout/DEBIAN/postinst
+          fi
+          if [ ! -f "build_src/layout/DEBIAN/postrm" ]; then
+            printf '#!/bin/sh\n/var/jb/usr/bin/uicache -u "/var/jb/Applications/SysLocSim.app"\nexit 0\n' > build_src/layout/DEBIAN/postrm
+          fi
           chmod +x build_src/layout/DEBIAN/postinst build_src/layout/DEBIAN/postrm
 
-      - name: Compile Rootless .deb & TrollStore .tipa
+      - name: Compile Rootless .deb & verify entitlements signature
         run: |
           cd build_src
           make clean
-          make package FINALPACKAGE=1
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+
+          # 强校验：解压刚刚生成的 .deb，确认主二进制已真正签入 com.apple.locationd.simulation
+          DEB_FILE=$(ls -t packages/*.deb | head -n 1)
+          rm -rf verify_deb && mkdir -p verify_deb
+          dpkg-deb -x "$DEB_FILE" verify_deb
+          BIN_PATH=$(find verify_deb -type f -name "SysLocSim" | head -n 1)
+          echo "Checking entitlements on: $BIN_PATH"
+          if ! ldid -e "$BIN_PATH" | grep -q "com.apple.locationd.simulation"; then
+            echo "Re-signing binary inside .deb with ldid -Sentitlements.plist..."
+            rm -rf repack_deb && mkdir -p repack_deb
+            dpkg-deb -R "$DEB_FILE" repack_deb
+            REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
+            ldid -Sentitlements.plist -Icom.research.syslocsim "$REPACK_BIN"
+            ldid -e "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
+            dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
+          fi
+          echo "Verified entitlements OK!"
+          ls -lh packages/
+
+      - name: Package TrollStore .tipa
+        run: |
+          cd build_src
           VERSION=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           APP_DIR=$(find .theos -type d -name "SysLocSim.app" | head -n 1)
+          echo "Found app bundle: $APP_DIR (v$VERSION)"
           ldid -Sentitlements.plist -Icom.research.syslocsim "$APP_DIR/SysLocSim"
+          ldid -e "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
           rm -rf build_tipa
           mkdir -p build_tipa/Payload
           cp -R "$APP_DIR" build_tipa/Payload/SysLocSim.app
           (cd build_tipa && zip -r "../packages/Mas_v${VERSION}_TrollStore.tipa" Payload)
           ls -lh packages/
 
-      - name: Generate Sileo Repo & Download Page
+      - name: Generate Sileo Rootless APT Repo & Download Page
         run: |
-          python3 - << 'PY'
-          import bz2, glob, gzip, hashlib, os, shutil
-          from datetime import datetime, timezone
+          ICON_SRC="build_src/Resources/AppIcon1024x1024.png"
+          if [ ! -f "$ICON_SRC" ] && [ -f "AppIcon1024x1024.png" ]; then
+            ICON_SRC="AppIcon1024x1024.png"
+          fi
+          if [ -f "scripts/build_repo.py" ] && [ -f "web/index.html" ]; then
+            python3 scripts/build_repo.py \
+              --deb-dir build_src/packages \
+              --control build_src/control \
+              --icon "$ICON_SRC" \
+              --template web/index.html \
+              --out site
+          else
+            mkdir -p site/debs
+            cp -f build_src/packages/*.deb site/debs/
+            cp -f build_src/packages/*.tipa site/ 2>/dev/null || true
+            cp -f "$ICON_SRC" site/CydiaIcon.png 2>/dev/null || true
+            (cd site && dpkg-scanpackages -m debs > Packages && gzip -c -9 Packages > Packages.gz && bzip2 -c -9 Packages > Packages.bz2)
+            cat > site/Release << 'REL_EOF'
+          Origin: Mas Repo
+          Label: Mas Repo
+          Suite: stable
+          Version: 1.0
+          Codename: ios
+          Architectures: iphoneos-arm64
+          Components: main
+          Description: Mas Rootless Official Repo
+          REL_EOF
+          fi
+          if [ -f "$ICON_SRC" ] && [ ! -f "site/CydiaIcon.png" ]; then
+            cp -f "$ICON_SRC" site/CydiaIcon.png
+          fi
+          ls -lh site/
 
-          def hashes(p):
-              m5, s1, s2 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
-              sz = 0
-              with open(p, "rb") as f:
-                  for c in iter(lambda: f.read(65536), b""):
-                      sz += len(c); m5.update(c); s1.update(c); s2.update(c)
-              return sz, m5.hexdigest(), s1.hexdigest(), s2.hexdigest()
-
-          ctrl = {}
-          with open("build_src/control", encoding="utf-8") as f:
-              for line in f:
-                  if ":" in line:
-                      k, v = line.split(":", 1)
-                      ctrl[k.strip()] = v.strip()
-
-          ver = ctrl.get("Version", "3.3.0")
-          os.makedirs("site/debs", exist_ok=True)
-          os.makedirs("site/downloads", exist_ok=True)
-
-          deb = sorted(glob.glob("build_src/packages/*.deb"))[-1]
-          deb_name = os.path.basename(deb)
-          shutil.copy2(deb, f"site/debs/{deb_name}")
-
-          tipas = sorted(glob.glob("build_src/packages/*.tipa"))
-          tipa_name = os.path.basename(tipas[-1]) if tipas else ""
-          if tipa_name:
-              shutil.copy2(tipas[-1], f"site/downloads/{tipa_name}")
-
-          icon = "build_src/Resources/AppIcon1024x1024.png"
-          if os.path.isfile(icon):
-              shutil.copy2(icon, "site/CydiaIcon.png")
-
-          sz, m5, s1, s2 = hashes(f"site/debs/{deb_name}")
-          pkg = (
-              f"Package: {ctrl.get('Package','com.research.syslocsim')}\n"
-              f"Name: {ctrl.get('Name','Mas')}\n"
-              f"Version: {ver}\n"
-              f"Architecture: {ctrl.get('Architecture','iphoneos-arm64')}\n"
-              f"Maintainer: Developer\nAuthor: Developer\nSection: Utilities\n"
-              f"Description: {ctrl.get('Description','Mas iOS Rootless Tool')}\n"
-              f"Filename: debs/{deb_name}\nSize: {sz}\nMD5sum: {m5}\nSHA1: {s1}\nSHA256: {s2}\n\n"
-          ).encode()
-
-          open("site/Packages", "wb").write(pkg)
-          gzip.open("site/Packages.gz", "wb").write(pkg)
-          open("site/Packages.bz2", "wb").write(bz2.compress(pkg))
-
-          m_lines, s_lines = [], []
-          for r in ["Packages", "Packages.gz", "Packages.bz2"]:
-              rsz, rm5, _, rs2 = hashes(f"site/{r}")
-              m_lines.append(f" {rm5} {rsz} {r}")
-              s_lines.append(f" {rs2} {rsz} {r}")
-
-          now = datetime.now(timezone.utc)
-          rel = (
-              f"Origin: Mas Repo\nLabel: Mas Repo\nSuite: stable\nVersion: 1.0\n"
-              f"Codename: ios\nArchitectures: iphoneos-arm64\nComponents: main\n"
-              f"Date: {now.strftime('%a, %d %b %Y %H:%M:%S +0000')}\n"
-              f"Description: Mas Rootless & TrollStore Repo\n"
-              f"MD5Sum:\n" + "\n".join(m_lines) + "\nSHA256:\n" + "\n".join(s_lines) + "\n"
-          )
-          open("site/Release", "w", encoding="utf-8").write(rel)
-          open("site/.nojekyll", "w").write("")
-
-          html = f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-          <title>Mas v{ver}</title><style>
-          body{{font-family:-apple-system,sans-serif;background:#0f1116;color:#e8eaed;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}}
-          .card{{width:100%;max-width:420px;background:rgba(28,31,40,.88);border:1px solid rgba(255,255,255,.12);border-radius:26px;padding:26px 22px;text-align:center}}
-          img{{width:72px;height:72px;border-radius:18px;margin-bottom:10px}}
-          h1{{margin:4px 0;font-size:24px}}.sub{{color:#9aa0a6;font-size:13px;margin-bottom:22px}}
-          .btn{{display:block;padding:14px;border-radius:16px;text-decoration:none;color:#fff;font-weight:600;margin-bottom:10px;background:linear-gradient(100deg,#4285f4,#6366f1,#9b72cb)}}
-          .btn2{{display:block;padding:13px;border-radius:15px;text-decoration:none;color:#e8eaed;font-weight:600;margin-bottom:10px;background:rgba(255,255,255,.08)}}
-          </style></head><body><div class="card">
-          <img src="CydiaIcon.png" alt="Mas"><h1>Mas v{ver}</h1>
-          <div class="sub">iOS Rootless 越狱 &amp; TrollStore 云端直装 · {sz//1024} KB</div>
-          <a id="sileo" class="btn" href="#">一键添加到 Sileo 源</a>
-          <a class="btn2" href="downloads/{tipa_name}">下载巨魔 .tipa</a>
-          <a class="btn2" href="debs/{deb_name}">直接下载 Rootless .deb</a>
-          </div><script>
-          const u = window.location.origin + window.location.pathname.replace(/index\\.html$/, '');
-          document.getElementById('sileo').href = 'sileo://source/' + u;
-          </script></body></html>"""
-          open("site/index.html", "w", encoding="utf-8").write(html)
-          PY
+      - name: Upload build artifacts (.deb + .tipa)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mas-iOS-Packages
+          path: |
+            build_src/packages/*.deb
+            build_src/packages/*.tipa
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

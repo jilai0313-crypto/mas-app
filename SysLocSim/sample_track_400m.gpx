@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="SysLocSim" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Sample 400m Track (WGS-84)</name>
+    <trkseg>
+      <trkpt lat="39.991200" lon="116.326450"></trkpt>
+      <trkpt lat="39.991960" lon="116.326450"></trkpt>
+      <trkpt lat="39.992280" lon="116.326020"></trkpt>
+      <trkpt lat="39.991960" lon="116.325590"></trkpt>
+      <trkpt lat="39.991200" lon="116.325590"></trkpt>
+      <trkpt lat="39.990880" lon="116.326020"></trkpt>
+      <trkpt lat="39.991200" lon="116.326450"></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
