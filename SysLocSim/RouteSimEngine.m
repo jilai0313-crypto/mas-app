@@ -2,7 +2,7 @@
 #import "CoordTransform.h"
 #import "LocationSimEngine.h"
 #import "SimStorageManager.h"
-#import <AVFoundation/AVFoundation.h>
+#import "BackgroundKeepAliveManager.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -59,7 +59,7 @@ static const NSUInteger kMaxTrailPoints = 2400;
 @property (nonatomic, assign) uint64_t runGeneration;
 @property (nonatomic, assign) CFTimeInterval lastTickMediaTime;
 @property (nonatomic, assign) CFTimeInterval lastCheckpointSaveTime;
-@property (nonatomic, strong, nullable) AVAudioPlayer *silentPlayer;
+@property (nonatomic, strong) dispatch_queue_t routeQueue;
 @end
 
 @implementation RouteSimEngine
@@ -100,6 +100,8 @@ static const NSUInteger kMaxTrailPoints = 2400;
         _currentAccuracy = 6.2;
         _phaseStatus = @"待机";
         _actualTrailCoords = [NSMutableArray array];
+        dispatch_queue_attr_t qAttr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        _routeQueue = dispatch_queue_create("com.research.syslocsim.routequeue", qAttr);
 
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(handleAppWillResignActive)
@@ -122,62 +124,16 @@ static const NSUInteger kMaxTrailPoints = 2400;
 
 #pragma mark - 可选后台静音保活（不打断音乐与运动 App 语音播报）
 
-- (NSData *)makeSilentWavData {
-    // 1 秒 8000Hz 16-bit 单声道全零 PCM WAV（约 16KB 内存）
-    uint32_t sampleRate = 8000;
-    uint16_t numChannels = 1;
-    uint16_t bitsPerSample = 16;
-    uint32_t dataSize = sampleRate * numChannels * (bitsPerSample / 8);
-    uint32_t chunkSize = 36 + dataSize;
-    uint32_t byteRate = sampleRate * numChannels * (bitsPerSample / 8);
-    uint16_t blockAlign = numChannels * (bitsPerSample / 8);
-
-    NSMutableData *wav = [NSMutableData dataWithCapacity:(44 + dataSize)];
-    [wav appendBytes:"RIFF" length:4];
-    [wav appendBytes:&chunkSize length:4];
-    [wav appendBytes:"WAVEfmt " length:8];
-    uint32_t subchunk1Size = 16;
-    uint16_t audioFormat = 1;
-    [wav appendBytes:&subchunk1Size length:4];
-    [wav appendBytes:&audioFormat length:2];
-    [wav appendBytes:&numChannels length:2];
-    [wav appendBytes:&sampleRate length:4];
-    [wav appendBytes:&byteRate length:4];
-    [wav appendBytes:&blockAlign length:2];
-    [wav appendBytes:&bitsPerSample length:2];
-    [wav appendBytes:"data" length:4];
-    [wav appendBytes:&dataSize length:4];
-    [wav increaseLengthBy:dataSize]; // 全零静音采样
-    return wav;
-}
-
 - (void)startSilentAudioKeepAliveIfNeeded {
     if (!self.backgroundKeepAliveEnabled) {
         [self stopSilentAudioKeepAlive];
         return;
     }
-    if (self.silentPlayer && self.silentPlayer.isPlaying) return;
-    AVAudioSession *session = [AVAudioSession sharedInstance];
-    [session setCategory:AVAudioSessionCategoryPlayback
-             withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                   error:nil];
-    [session setActive:YES error:nil];
-
-    NSError *err = nil;
-    self.silentPlayer = [[AVAudioPlayer alloc] initWithData:[self makeSilentWavData] error:&err];
-    if (self.silentPlayer && !err) {
-        self.silentPlayer.numberOfLoops = -1;
-        self.silentPlayer.volume = 0.0f;
-        [self.silentPlayer prepareToPlay];
-        [self.silentPlayer play];
-    }
+    [[BackgroundKeepAliveManager sharedManager] retainKeepAliveForReason:@"RouteSim"];
 }
 
 - (void)stopSilentAudioKeepAlive {
-    if (self.silentPlayer) {
-        [self.silentPlayer stop];
-        self.silentPlayer = nil;
-    }
+    [[BackgroundKeepAliveManager sharedManager] releaseKeepAliveForReason:@"RouteSim"];
 }
 
 - (void)setBackgroundKeepAliveEnabled:(BOOL)backgroundKeepAliveEnabled {
@@ -627,7 +583,7 @@ static const NSUInteger kMaxTrailPoints = 2400;
     if (!self.isRunning || gen != self.runGeneration) return;
     double delay = self.organicVariationEnabled ? [self randomUniformBetween:0.92 and:1.08] : 1.0;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), self.routeQueue, ^{
         if (!weakSelf || !weakSelf.isRunning || gen != weakSelf.runGeneration) return;
         [weakSelf handleTickForGeneration:gen];
     });
@@ -819,11 +775,13 @@ static const NSUInteger kMaxTrailPoints = 2400;
         CLLocationDistance totalCum = self.cumulativeDistance;
         NSTimeInterval totalTime = self.elapsedSeconds;
         [self stopAndKeepLocation:YES];
-        if ([self.delegate respondsToSelector:@selector(routeSimDidFinishWithCompletedLaps:cumulativeDistance:elapsedSeconds:)]) {
-            [self.delegate routeSimDidFinishWithCompletedLaps:done
-                                           cumulativeDistance:totalCum
-                                               elapsedSeconds:totalTime];
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(routeSimDidFinishWithCompletedLaps:cumulativeDistance:elapsedSeconds:)]) {
+                [self.delegate routeSimDidFinishWithCompletedLaps:done
+                                               cumulativeDistance:totalCum
+                                                   elapsedSeconds:totalTime];
+            }
+        });
         return;
     }
 
@@ -952,23 +910,37 @@ static const NSUInteger kMaxTrailPoints = 2400;
                                                                    speed:self.currentSpeed
                                                                    error:nil];
 
-    if ([self.delegate respondsToSelector:@selector(routeSimDidUpdateMapCoordinate:course:currentSpeed:phaseStatus:currentLap:targetLaps:traveledDistance:totalDistance:cumulativeDistance:elapsedSeconds:lateralDriftMeters:cadenceSPM:strideLength:totalSteps:actualTrail:)]) {
-        [self.delegate routeSimDidUpdateMapCoordinate:mapCoord
-                                               course:course
-                                         currentSpeed:self.currentSpeed
-                                          phaseStatus:self.phaseStatus
-                                           currentLap:self.currentLap
-                                           targetLaps:self.targetLaps
-                                     traveledDistance:self.lapTraveledDistance
-                                        totalDistance:self.totalDistance
-                                   cumulativeDistance:self.cumulativeDistance
-                                       elapsedSeconds:self.elapsedSeconds
-                                   lateralDriftMeters:lateralMeters
-                                           cadenceSPM:self.currentCadenceSPM
-                                         strideLength:self.currentStrideMeters
-                                           totalSteps:self.totalSimulatedSteps
-                                          actualTrail:[self.actualTrailCoords copy]];
-    }
+    NSArray<NSValue *> *trailSnap = [self.actualTrailCoords copy];
+    double spdSnap = self.currentSpeed;
+    NSString *phaseSnap = [self.phaseStatus copy];
+    NSInteger lapSnap = self.currentLap;
+    NSInteger targetLapsSnap = self.targetLaps;
+    CLLocationDistance traveledSnap = self.lapTraveledDistance;
+    CLLocationDistance totalSnap = self.totalDistance;
+    CLLocationDistance cumSnap = self.cumulativeDistance;
+    NSTimeInterval elapsedSnap = self.elapsedSeconds;
+    double cadenceSnap = self.currentCadenceSPM;
+    double strideSnap = self.currentStrideMeters;
+    NSInteger stepsSnap = self.totalSimulatedSteps;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([self.delegate respondsToSelector:@selector(routeSimDidUpdateMapCoordinate:course:currentSpeed:phaseStatus:currentLap:targetLaps:traveledDistance:totalDistance:cumulativeDistance:elapsedSeconds:lateralDriftMeters:cadenceSPM:strideLength:totalSteps:actualTrail:)]) {
+            [self.delegate routeSimDidUpdateMapCoordinate:mapCoord
+                                                   course:course
+                                             currentSpeed:spdSnap
+                                              phaseStatus:phaseSnap
+                                               currentLap:lapSnap
+                                               targetLaps:targetLapsSnap
+                                         traveledDistance:traveledSnap
+                                            totalDistance:totalSnap
+                                       cumulativeDistance:cumSnap
+                                           elapsedSeconds:elapsedSnap
+                                       lateralDriftMeters:lateralMeters
+                                               cadenceSPM:cadenceSnap
+                                             strideLength:strideSnap
+                                               totalSteps:stepsSnap
+                                              actualTrail:trailSnap];
+        }
+    });
 }
 
 - (CLLocationDirection)bearingFrom:(CLLocationCoordinate2D)from to:(CLLocationCoordinate2D)to {

@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (UIColor *)accentCoral;
 + (UIColor *)accentRose;
 
++ (UIColor *)sheetCanvasColor;
++ (UIColor *)cardSurfaceColor;
 + (UIColor *)glassTintColor;
 + (UIColor *)innerSurfaceColor;
 + (UIColor *)chipInactiveBackground;
@@ -72,6 +74,17 @@ NS_ASSUME_NONNULL_BEGIN
 @interface GeminiSparkleBadge : UIView
 
 - (void)setText:(NSString *)text accentColor:(UIColor *)color pulsing:(BOOL)pulsing;
+
+@end
+
+/// 苹果风悬浮圆形图标按钮（支持右上角实时状态小圆点，42x42pt）
+@interface GeminiCircleIconButton : UIButton
+
+@property (nonatomic, assign) BOOL showStatusDot;
+@property (nonatomic, strong, nullable) UIColor *statusDotColor;
+
+- (instancetype)initWithSymbolName:(NSString *)symbolName pointSize:(CGFloat)pointSize;
+- (void)setSymbolName:(NSString *)symbolName pointSize:(CGFloat)pointSize;
 
 @end
 

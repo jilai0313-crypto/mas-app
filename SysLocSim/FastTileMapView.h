@@ -27,6 +27,7 @@ typedef NS_ENUM(NSInteger, FastTileMapStyle) {
 @property (nonatomic, assign, readonly) CLLocationCoordinate2D centerCoordinate;
 @property (nonatomic, assign, readonly) double zoomLevel; // 3.0 ~ 18.5
 @property (nonatomic, assign) FastTileMapStyle mapStyle;
+@property (nonatomic, assign) BOOL autoDarkMapEnabled;
 
 - (void)setCenterCoordinate:(CLLocationCoordinate2D)coordinate zoomLevel:(double)zoom animated:(BOOL)animated;
 - (void)setCenterCoordinate:(CLLocationCoordinate2D)coordinate animated:(BOOL)animated;

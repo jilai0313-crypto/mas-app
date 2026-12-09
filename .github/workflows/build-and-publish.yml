@@ -23,7 +23,7 @@ jobs:
 
       - name: Install Theos build tools (ldid & dpkg)
         run: |
-          brew install ldid dpkg
+          brew install ldid-procursus dpkg
 
       - name: Setup Theos with native Xcode iPhoneOS SDK
         run: |
@@ -46,7 +46,7 @@ jobs:
 
           chmod +x build_src/layout/DEBIAN/postinst build_src/layout/DEBIAN/postrm
 
-      - name: Compile Rootless .deb & sign with native codesign (iOS 17 DER entitlements)
+      - name: Compile Rootless .deb & sign with ldid-procursus (matching Kali Procursus ldid)
         run: |
           cd build_src
           make clean
@@ -57,13 +57,8 @@ jobs:
           dpkg-deb -R "$DEB_FILE" repack_deb
           REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
 
-          codesign --force --sign - \
-            --entitlements entitlements.plist \
-            --identifier com.research.syslocsim \
-            --generate-entitlement-der \
-            "$REPACK_BIN"
-
-          codesign -d --entitlements - "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
+          ldid -Sentitlements.plist "$REPACK_BIN"
+          ldid -e "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
           dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
           ls -lh packages/
 
@@ -73,12 +68,8 @@ jobs:
           VERSION=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           APP_DIR=$(find .theos -type d -name "SysLocSim.app" | head -n 1)
 
-          codesign --force --sign - \
-            --entitlements entitlements.plist \
-            --identifier com.research.syslocsim \
-            --generate-entitlement-der \
-            "$APP_DIR/SysLocSim"
-          codesign -d --entitlements - "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
+          ldid -Sentitlements.plist "$APP_DIR/SysLocSim"
+          ldid -e "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
 
           rm -rf build_tipa
           mkdir -p build_tipa/Payload

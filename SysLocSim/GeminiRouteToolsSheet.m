@@ -175,7 +175,14 @@
                                                  action:GeminiRouteToolActionUndoWaypoint];
             [footerRow addArrangedSubview:undoBtn];
         }
-        UIButton *clearBtn = [self buildFooterButton:@"清空当前路线"
+        if (self.hasRoute) {
+            UIButton *exportBtn = [self buildFooterButton:@"导出 GPX"
+                                                   symbol:@"square.and.arrow.up"
+                                                    color:[GeminiTheme accentIndigo]
+                                                   action:GeminiRouteToolActionExportGPX];
+            [footerRow addArrangedSubview:exportBtn];
+        }
+        UIButton *clearBtn = [self buildFooterButton:@"清空路线"
                                               symbol:@"trash"
                                                color:[GeminiTheme accentRose]
                                               action:GeminiRouteToolActionClearRoute];

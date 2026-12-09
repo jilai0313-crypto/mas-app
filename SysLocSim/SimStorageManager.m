@@ -17,6 +17,13 @@ static NSString *const kRandomizeStartKey        = @"SysLocSim_RandomizeStart_v3
 static NSString *const kMaxLateralDriftKey       = @"SysLocSim_MaxLateralDrift_v3";
 static NSString *const kBgKeepAliveKey           = @"SysLocSim_BgKeepAlive_v33";
 static NSString *const kFollowRunnerKey          = @"SysLocSim_FollowRunner_v33";
+static NSString *const kSingleAltKey             = @"SysLocSim_SingleAlt_v34";
+static NSString *const kSingleAccKey             = @"SysLocSim_SingleAcc_v34";
+static NSString *const kSingleJitterKey          = @"SysLocSim_SingleJitter_v34";
+static NSString *const kJoystickSpeedKey         = @"SysLocSim_JoystickSpeed_v34";
+static NSString *const kJoystickStepKey          = @"SysLocSim_JoystickStep_v34";
+static NSString *const kAutoDarkMapKey           = @"SysLocSim_AutoDarkMap_v34";
+static NSString *const kRecentSearchKey          = @"SysLocSim_RecentSearch_v34";
 
 @interface SimStorageManager ()
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *cachedRoutes;
@@ -309,5 +316,41 @@ static NSString *const kFollowRunnerKey          = @"SysLocSim_FollowRunner_v33"
 
 - (BOOL)followRunnerEnabled { return [self boolForKey:kFollowRunnerKey defaultValue:YES]; }
 - (void)setFollowRunnerEnabled:(BOOL)v { [[self ud] setBool:v forKey:kFollowRunnerKey]; [[self ud] synchronize]; }
+
+- (double)singlePointAltitude { return [self doubleForKey:kSingleAltKey defaultValue:15.0]; }
+- (void)setSinglePointAltitude:(double)v { [[self ud] setDouble:v forKey:kSingleAltKey]; [[self ud] synchronize]; }
+
+- (double)singlePointAccuracy { return [self doubleForKey:kSingleAccKey defaultValue:6.5]; }
+- (void)setSinglePointAccuracy:(double)v { [[self ud] setDouble:v forKey:kSingleAccKey]; [[self ud] synchronize]; }
+
+- (NSInteger)singlePointJitterMode { return [self integerForKey:kSingleJitterKey defaultValue:1]; }
+- (void)setSinglePointJitterMode:(NSInteger)v { [[self ud] setInteger:v forKey:kSingleJitterKey]; [[self ud] synchronize]; }
+
+- (NSInteger)joystickSpeedMode { return [self integerForKey:kJoystickSpeedKey defaultValue:0]; }
+- (void)setJoystickSpeedMode:(NSInteger)v { [[self ud] setInteger:v forKey:kJoystickSpeedKey]; [[self ud] synchronize]; }
+
+- (double)joystickStepMeters { return [self doubleForKey:kJoystickStepKey defaultValue:10.0]; }
+- (void)setJoystickStepMeters:(double)v { [[self ud] setDouble:v forKey:kJoystickStepKey]; [[self ud] synchronize]; }
+
+- (BOOL)autoDarkMapEnabled { return [self boolForKey:kAutoDarkMapKey defaultValue:YES]; }
+- (void)setAutoDarkMapEnabled:(BOOL)v { [[self ud] setBool:v forKey:kAutoDarkMapKey]; [[self ud] synchronize]; }
+
+- (NSArray<NSString *> *)loadRecentSearches {
+    NSArray *arr = [[self ud] arrayForKey:kRecentSearchKey];
+    return arr ?: @[];
+}
+
+- (void)addRecentSearch:(NSString *)query {
+    NSString *clean = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (clean.length == 0) return;
+    NSMutableArray *arr = [[self loadRecentSearches] mutableCopy];
+    [arr removeObject:clean];
+    [arr insertObject:clean atIndex:0];
+    if (arr.count > 12) {
+        [arr removeObjectsInRange:NSMakeRange(12, arr.count - 12)];
+    }
+    [[self ud] setObject:arr forKey:kRecentSearchKey];
+    [[self ud] synchronize];
+}
 
 @end

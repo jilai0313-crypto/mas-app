@@ -48,6 +48,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL backgroundKeepAliveEnabled;
 @property (nonatomic, assign) BOOL followRunnerEnabled;
 
+// v3.4 单点高级参数、虚拟摇杆与暗黑底图联动
+@property (nonatomic, assign) double singlePointAltitude;
+@property (nonatomic, assign) double singlePointAccuracy;
+@property (nonatomic, assign) NSInteger singlePointJitterMode;
+@property (nonatomic, assign) NSInteger joystickSpeedMode;
+@property (nonatomic, assign) double joystickStepMeters;
+@property (nonatomic, assign) BOOL autoDarkMapEnabled;
+
+- (NSArray<NSString *> *)loadRecentSearches;
+- (void)addRecentSearch:(NSString *)query;
+
 @end
 
 NS_ASSUME_NONNULL_END

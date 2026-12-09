@@ -11,7 +11,8 @@ typedef NS_ENUM(NSInteger, GeminiRouteToolAction) {
     GeminiRouteToolActionToggleManualDraw = 5,
     GeminiRouteToolActionUndoWaypoint = 6,
     GeminiRouteToolActionClearRoute = 7,
-    GeminiRouteToolActionToggleKeepAlive = 8
+    GeminiRouteToolActionToggleKeepAlive = 8,
+    GeminiRouteToolActionExportGPX = 9
 };
 
 /// 2 列分组式 Gemini 毛玻璃「路线与操场工具」弹出面板

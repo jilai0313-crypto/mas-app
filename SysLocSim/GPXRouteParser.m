@@ -6,6 +6,8 @@
 @property (nonatomic, strong) NSMutableArray<NSValue *> *trkCoords;
 @property (nonatomic, strong) NSMutableArray<NSValue *> *fallbackCoords;
 @property (nonatomic, assign) BOOL sourceIsWGS84;
+@property (nonatomic, assign) BOOL insideKMLCoordinates;
+@property (nonatomic, strong) NSMutableString *kmlBuffer;
 @end
 
 @implementation GPXRouteParser
@@ -30,10 +32,21 @@
     NSString *ext = fileURL.pathExtension.lowercaseString;
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 
-    if ([ext isEqualToString:@"gpx"] || [ext isEqualToString:@"xml"] || (text && [text containsString:@"<gpx"])) {
+    // 1. GeoJSON 解析
+    if ([ext isEqualToString:@"geojson"] || [ext isEqualToString:@"json"] || (text && ([text containsString:@"\"FeatureCollection\""] || [text containsString:@"\"LineString\""]))) {
+        NSArray<NSValue *> *geoCoords = [self parseGeoJSONData:data sourceIsWGS84:sourceIsWGS84];
+        if (geoCoords.count >= 2) {
+            return geoCoords;
+        }
+    }
+
+    // 2. GPX / KML / XML 解析
+    if ([ext isEqualToString:@"gpx"] || [ext isEqualToString:@"kml"] || [ext isEqualToString:@"xml"] ||
+        (text && ([text containsString:@"<gpx"] || [text containsString:@"<kml"] || [text containsString:@"<coordinates>"]))) {
         GPXRouteParser *parserObj = [[GPXRouteParser alloc] init];
         parserObj.trkCoords = [NSMutableArray array];
         parserObj.fallbackCoords = [NSMutableArray array];
+        parserObj.kmlBuffer = [NSMutableString string];
         parserObj.sourceIsWGS84 = sourceIsWGS84;
 
         NSXMLParser *xmlParser = [[NSXMLParser alloc] initWithData:data];
@@ -48,6 +61,7 @@
         }
     }
 
+    // 3. CSV / TXT 解析
     if (text.length > 0) {
         NSMutableArray<NSValue *> *coords = [NSMutableArray array];
         NSArray<NSString *> *lines = [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
@@ -76,9 +90,98 @@
     if (error) {
         *error = [NSError errorWithDomain:@"com.research.syslocsim"
                                      code:2002
-                                 userInfo:@{NSLocalizedDescriptionKey: @"未在文件中解析到至少 2 个有效坐标点，请确认格式为标准 GPX 或每行“纬度,经度”的 CSV/TXT。"}];
+                                 userInfo:@{NSLocalizedDescriptionKey: @"未在文件中解析到至少 2 个有效坐标点，支持 GPX、KML、GeoJSON 或每行“纬度,经度”的 CSV/TXT。"}];
     }
     return @[];
+}
+
++ (void)extractGeoJSONCoordsFromGeometry:(id)geom
+                           sourceIsWGS84:(BOOL)sourceIsWGS84
+                                    into:(NSMutableArray<NSValue *> *)out {
+    if (![geom isKindOfClass:[NSDictionary class]]) return;
+    NSString *type = geom[@"type"];
+    id coordsObj = geom[@"coordinates"];
+    if ([type isEqualToString:@"LineString"] && [coordsObj isKindOfClass:[NSArray class]]) {
+        for (id pt in coordsObj) {
+            if ([pt isKindOfClass:[NSArray class]] && [(NSArray *)pt count] >= 2) {
+                double lon = [pt[0] doubleValue];
+                double lat = [pt[1] doubleValue];
+                CLLocationCoordinate2D c = CLLocationCoordinate2DMake(lat, lon);
+                if (CLLocationCoordinate2DIsValid(c) && !(lat == 0.0 && lon == 0.0)) {
+                    CLLocationCoordinate2D mc = sourceIsWGS84 ? [CoordTransform wgs84ToGcj02:c] : c;
+                    [out addObject:[NSValue valueWithMKCoordinate:mc]];
+                }
+            }
+        }
+    } else if ([type isEqualToString:@"MultiLineString"] && [coordsObj isKindOfClass:[NSArray class]]) {
+        for (id line in coordsObj) {
+            if ([line isKindOfClass:[NSArray class]]) {
+                for (id pt in line) {
+                    if ([pt isKindOfClass:[NSArray class]] && [(NSArray *)pt count] >= 2) {
+                        double lon = [pt[0] doubleValue];
+                        double lat = [pt[1] doubleValue];
+                        CLLocationCoordinate2D c = CLLocationCoordinate2DMake(lat, lon);
+                        if (CLLocationCoordinate2DIsValid(c) && !(lat == 0.0 && lon == 0.0)) {
+                            CLLocationCoordinate2D mc = sourceIsWGS84 ? [CoordTransform wgs84ToGcj02:c] : c;
+                            [out addObject:[NSValue valueWithMKCoordinate:mc]];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
++ (NSArray<NSValue *> *)parseGeoJSONData:(NSData *)data sourceIsWGS84:(BOOL)sourceIsWGS84 {
+    id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![root isKindOfClass:[NSDictionary class]]) return @[];
+    NSMutableArray<NSValue *> *out = [NSMutableArray array];
+    NSString *type = root[@"type"];
+    if ([type isEqualToString:@"FeatureCollection"]) {
+        NSArray *features = root[@"features"];
+        if ([features isKindOfClass:[NSArray class]]) {
+            for (id feat in features) {
+                if ([feat isKindOfClass:[NSDictionary class]]) {
+                    [self extractGeoJSONCoordsFromGeometry:feat[@"geometry"] sourceIsWGS84:sourceIsWGS84 into:out];
+                }
+            }
+        }
+    } else if ([type isEqualToString:@"Feature"]) {
+        [self extractGeoJSONCoordsFromGeometry:root[@"geometry"] sourceIsWGS84:sourceIsWGS84 into:out];
+    } else {
+        [self extractGeoJSONCoordsFromGeometry:root sourceIsWGS84:sourceIsWGS84 into:out];
+    }
+    return [out copy];
+}
+
++ (NSString *)gpxStringFromMapCoordinates:(NSArray<NSValue *> *)coords
+                                routeName:(nullable NSString *)routeName
+                       convertGCJ02ToWGS84:(BOOL)convertGCJ02ToWGS84 {
+    NSString *safeName = (routeName.length > 0) ? routeName : @"Mas Exported Route";
+    safeName = [[safeName stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"]
+                stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
+
+    NSDateFormatter *isoFmt = [[NSDateFormatter alloc] init];
+    isoFmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    isoFmt.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+    isoFmt.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
+    NSString *nowISO = [isoFmt stringFromDate:[NSDate date]];
+
+    NSMutableString *gpx = [NSMutableString string];
+    [gpx appendString:@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"];
+    [gpx appendString:@"<gpx version=\"1.1\" creator=\"Mas v3.4\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n"];
+    [gpx appendFormat:@"  <metadata><name>%@</name><time>%@</time></metadata>\n", safeName, nowISO];
+    [gpx appendFormat:@"  <trk>\n    <name>%@</name>\n    <trkseg>\n", safeName];
+
+    for (NSValue *v in coords) {
+        CLLocationCoordinate2D mc = [v MKCoordinateValue];
+        CLLocationCoordinate2D outC = convertGCJ02ToWGS84 ? [CoordTransform gcj02ToWgs84:mc] : mc;
+        if (!CLLocationCoordinate2DIsValid(outC)) continue;
+        [gpx appendFormat:@"      <trkpt lat=\"%.7f\" lon=\"%.7f\"><ele>15.0</ele></trkpt>\n",
+         outC.latitude, outC.longitude];
+    }
+    [gpx appendString:@"    </trkseg>\n  </trk>\n</gpx>\n"];
+    return [gpx copy];
 }
 
 #pragma mark - Douglas-Peucker 拐点保护抽稀（非递归栈安全实现）
@@ -169,7 +272,6 @@ static double PerpendicularDistanceMeters(CLLocationCoordinate2D p, CLLocationCo
     }
     double cosLat = fmax(0.2, cos(pts[0].latitude * M_PI / 180.0));
 
-    // 自适应阈值逐步收紧，尽量保留最多拐点细节且不超过 maxPoints
     double eps = 1.2;
     NSArray<NSValue *> *best = nil;
     for (int iter = 0; iter < 10; iter++) {
@@ -216,6 +318,38 @@ didStartElement:(NSString *)elementName
                     [self.trkCoords addObject:val];
                 } else {
                     [self.fallbackCoords addObject:val];
+                }
+            }
+        }
+    } else if ([lower isEqualToString:@"coordinates"]) {
+        self.insideKMLCoordinates = YES;
+        [self.kmlBuffer setString:@""];
+    }
+}
+
+- (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)string {
+    if (self.insideKMLCoordinates && string.length > 0) {
+        [self.kmlBuffer appendString:string];
+    }
+}
+
+- (void)parser:(NSXMLParser *)parser
+ didEndElement:(NSString *)elementName
+  namespaceURI:(NSString *)namespaceURI
+ qualifiedName:(NSString *)qName {
+    if (self.insideKMLCoordinates && [elementName.lowercaseString isEqualToString:@"coordinates"]) {
+        self.insideKMLCoordinates = NO;
+        NSArray<NSString *> *tokens = [self.kmlBuffer componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        for (NSString *tok in tokens) {
+            if (tok.length == 0) continue;
+            NSArray<NSString *> *parts = [tok componentsSeparatedByString:@","];
+            if (parts.count >= 2) {
+                double lon = [parts[0] doubleValue];
+                double lat = [parts[1] doubleValue];
+                CLLocationCoordinate2D c = CLLocationCoordinate2DMake(lat, lon);
+                if (CLLocationCoordinate2DIsValid(c) && !(lat == 0.0 && lon == 0.0)) {
+                    CLLocationCoordinate2D mapCoord = self.sourceIsWGS84 ? [CoordTransform wgs84ToGcj02:c] : c;
+                    [self.trkCoords addObject:[NSValue valueWithMKCoordinate:mapCoord]];
                 }
             }
         }

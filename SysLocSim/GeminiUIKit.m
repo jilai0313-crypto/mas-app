@@ -17,8 +17,8 @@ static UIColor *GeminiDynColor(UIColor *light, UIColor *dark) {
 }
 
 + (UIColor *)accentIndigo {
-    return GeminiDynColor([UIColor colorWithRed:0.388 green:0.400 blue:0.945 alpha:1.0],
-                          [UIColor colorWithRed:0.506 green:0.549 blue:0.973 alpha:1.0]);
+    return GeminiDynColor([UIColor colorWithRed:0.357 green:0.298 blue:0.961 alpha:1.0],
+                          [UIColor colorWithRed:0.478 green:0.443 blue:0.980 alpha:1.0]);
 }
 
 + (UIColor *)accentViolet {
@@ -46,9 +46,19 @@ static UIColor *GeminiDynColor(UIColor *light, UIColor *dark) {
                           [UIColor colorWithRed:0.957 green:0.447 blue:0.714 alpha:1.0]);
 }
 
++ (UIColor *)sheetCanvasColor {
+    return GeminiDynColor([UIColor colorWithRed:0.961 green:0.965 blue:0.980 alpha:1.0],
+                          [UIColor colorWithRed:0.067 green:0.075 blue:0.094 alpha:1.0]);
+}
+
++ (UIColor *)cardSurfaceColor {
+    return GeminiDynColor([UIColor colorWithRed:1.000 green:1.000 blue:1.000 alpha:1.0],
+                          [UIColor colorWithRed:0.110 green:0.122 blue:0.149 alpha:1.0]);
+}
+
 + (UIColor *)glassTintColor {
-    return GeminiDynColor([UIColor colorWithRed:0.988 green:0.992 blue:1.000 alpha:0.68],
-                          [UIColor colorWithRed:0.094 green:0.102 blue:0.118 alpha:0.74]);
+    return GeminiDynColor([UIColor colorWithRed:1.000 green:1.000 blue:1.000 alpha:0.84],
+                          [UIColor colorWithRed:0.106 green:0.118 blue:0.145 alpha:0.84]);
 }
 
 + (UIColor *)innerSurfaceColor {
@@ -78,9 +88,8 @@ static UIColor *GeminiDynColor(UIColor *light, UIColor *dark) {
 
 + (NSArray *)primaryGradientCGColors {
     return @[
-        (id)[UIColor colorWithRed:0.259 green:0.522 blue:0.957 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.420 green:0.400 blue:0.960 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.608 green:0.447 blue:0.796 alpha:1.0].CGColor
+        (id)[UIColor colorWithRed:0.357 green:0.298 blue:0.961 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.424 green:0.298 blue:0.902 alpha:1.0].CGColor
     ];
 }
 
@@ -570,6 +579,93 @@ static UIColor *GeminiDynColor(UIColor *light, UIColor *dark) {
         self.isPulsing = NO;
         [self.pulseRing.layer removeAnimationForKey:@"geminiPulse"];
         self.pulseRing.alpha = 0.0;
+    }
+}
+
+@end
+
+#pragma mark - GeminiCircleIconButton
+
+@interface GeminiCircleIconButton ()
+@property (nonatomic, strong) UIView *statusDotView;
+@end
+
+@implementation GeminiCircleIconButton
+
+- (instancetype)initWithSymbolName:(NSString *)symbolName pointSize:(CGFloat)pointSize {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 0.75;
+        self.layer.shadowColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.18 alpha:1.0].CGColor;
+        self.layer.shadowRadius = 12.0;
+        self.layer.shadowOffset = CGSizeMake(0.0, 4.0);
+        self.layer.masksToBounds = NO;
+        self.tintColor = [GeminiTheme textPrimaryColor];
+
+        _statusDotView = [[UIView alloc] init];
+        _statusDotView.translatesAutoresizingMaskIntoConstraints = NO;
+        _statusDotView.layer.cornerRadius = 4.5;
+        _statusDotView.layer.borderWidth = 1.5;
+        _statusDotView.userInteractionEnabled = NO;
+        _statusDotView.hidden = YES;
+        [self addSubview:_statusDotView];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_statusDotView.topAnchor constraintEqualToAnchor:self.topAnchor constant:2.0],
+            [_statusDotView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-2.0],
+            [_statusDotView.widthAnchor constraintEqualToConstant:9.0],
+            [_statusDotView.heightAnchor constraintEqualToConstant:9.0]
+        ]];
+
+        [self setSymbolName:symbolName pointSize:pointSize];
+        [self refreshAppearance];
+        [self gemini_enableSpringTapFeedback];
+    }
+    return self;
+}
+
+- (void)setSymbolName:(NSString *)symbolName pointSize:(CGFloat)pointSize {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:pointSize weight:UIImageSymbolWeightMedium];
+    UIImage *img = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
+    [self setImage:img forState:UIControlStateNormal];
+}
+
+- (void)setShowStatusDot:(BOOL)showStatusDot {
+    _showStatusDot = showStatusDot;
+    self.statusDotView.hidden = !showStatusDot;
+}
+
+- (void)setStatusDotColor:(UIColor *)statusDotColor {
+    _statusDotColor = statusDotColor;
+    self.statusDotView.backgroundColor = statusDotColor ?: [GeminiTheme accentEmerald];
+}
+
+- (void)refreshAppearance {
+    self.backgroundColor = [GeminiTheme cardSurfaceColor];
+    self.tintColor = [GeminiTheme textPrimaryColor];
+    self.layer.borderColor = [GeminiTheme borderHighlightColor].CGColor;
+    self.statusDotView.layer.borderColor = [GeminiTheme cardSurfaceColor].CGColor;
+    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    self.layer.shadowOpacity = isDark ? 0.35 : 0.10;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (@available(iOS 13.0, *)) {
+        if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+            [self refreshAppearance];
+        }
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat r = MIN(self.bounds.size.width, self.bounds.size.height) * 0.5;
+    if (r > 0) {
+        self.layer.cornerRadius = r;
+        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:r].CGPath;
     }
 }
 

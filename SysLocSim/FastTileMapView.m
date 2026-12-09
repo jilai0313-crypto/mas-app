@@ -42,6 +42,8 @@ static const double kMaxZoom = 18.5;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImageView *> *visibleLabelTiles;
 @property (nonatomic, strong) NSMutableArray<UIImageView *> *tileReusePool;
 @property (nonatomic, strong) NSMutableSet<NSString *> *inFlightKeys;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSURLSessionDataTask *> *inFlightTasks;
+@property (nonatomic, assign) FastTileMapStyle preferredLightStyle;
 @property (nonatomic, strong) NSURLSession *tileSession;
 @property (nonatomic, copy) NSString *diskCacheDir;
 @property (nonatomic, strong) dispatch_queue_t diskIOQueue;
@@ -67,6 +69,36 @@ static const double kMaxZoom = 18.5;
 @property (nonatomic, assign) CGSize lastRenderedSize;
 @property (nonatomic, assign) BOOL hasReportedNetworkError;
 @property (nonatomic, assign) BOOL isRunnerHaloPulsing;
+- (void)setAutoDarkMapEnabled:(BOOL)autoDarkMapEnabled {
+    _autoDarkMapEnabled = autoDarkMapEnabled;
+    if (autoDarkMapEnabled) {
+        [self syncMapStyleWithCurrentTraitCollection];
+    }
+}
+
+- (void)syncMapStyleWithCurrentTraitCollection {
+    if (!self.autoDarkMapEnabled) return;
+    if (self.mapStyle == FastTileMapStyleGaodeSatellite) return;
+    if (@available(iOS 13.0, *)) {
+        BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        if (isDark && self.mapStyle != FastTileMapStyleTencentDark) {
+            self.preferredLightStyle = self.mapStyle;
+            self.mapStyle = FastTileMapStyleTencentDark;
+        } else if (!isDark && self.mapStyle == FastTileMapStyleTencentDark) {
+            self.mapStyle = (self.preferredLightStyle != FastTileMapStyleTencentDark) ? self.preferredLightStyle : FastTileMapStyleGaodeHD;
+        }
+    }
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (@available(iOS 13.0, *)) {
+        if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+            [self syncMapStyleWithCurrentTraitCollection];
+        }
+    }
+}
+
 @end
 
 @implementation FastTileMapView
@@ -86,6 +118,8 @@ static const double kMaxZoom = 18.5;
         _visibleLabelTiles = [NSMutableDictionary dictionary];
         _tileReusePool = [NSMutableArray array];
         _inFlightKeys = [NSMutableSet set];
+        _inFlightTasks = [NSMutableDictionary dictionary];
+        _preferredLightStyle = FastTileMapStyleGaodeHD;
         _waypointViews = [NSMutableArray array];
 
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
@@ -707,6 +741,12 @@ static inline CGPoint FastWorldPixelForCoord(CLLocationCoordinate2D coord, doubl
     NSArray<NSString *> *allKeys = [visibleDict.allKeys copy];
     for (NSString *k in allKeys) {
         if (![neededKeys containsObject:k]) {
+            NSURLSessionDataTask *t = self.inFlightTasks[k];
+            if (t) {
+                [t cancel];
+                [self.inFlightTasks removeObjectForKey:k];
+                [self.inFlightKeys removeObject:k];
+            }
             [self recycleTileImageView:visibleDict[k]];
             [visibleDict removeObjectForKey:k];
         }
@@ -761,6 +801,7 @@ static inline CGPoint FastWorldPixelForCoord(CLLocationCoordinate2D coord, doubl
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (!weakSelf) return;
                     [weakSelf.inFlightKeys removeObject:key];
+            [weakSelf.inFlightTasks removeObjectForKey:key];
                     [weakSelf.tileCache setObject:diskImg forKey:key];
                     UIImageView *iv = [layerTag isEqualToString:@"gd_lbl"] ? weakSelf.visibleLabelTiles[key] : weakSelf.visibleBaseTiles[key];
                     if (iv) {
@@ -818,6 +859,7 @@ static inline CGPoint FastWorldPixelForCoord(CLLocationCoordinate2D coord, doubl
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!weakSelf) return;
             [weakSelf.inFlightKeys removeObject:key];
+            [weakSelf.inFlightTasks removeObjectForKey:key];
             if (img) {
                 [weakSelf.tileCache setObject:img forKey:key];
                 UIImageView *iv = [layerTag isEqualToString:@"gd_lbl"] ? weakSelf.visibleLabelTiles[key] : weakSelf.visibleBaseTiles[key];
@@ -828,7 +870,7 @@ static inline CGPoint FastWorldPixelForCoord(CLLocationCoordinate2D coord, doubl
                         iv.alpha = 1.0;
                     } completion:nil];
                 }
-            } else if (error && !weakSelf.hasReportedNetworkError) {
+            } else if (error && error.code != NSURLErrorCancelled && !weakSelf.hasReportedNetworkError) {
                 weakSelf.hasReportedNetworkError = YES;
                 if ([weakSelf.delegate respondsToSelector:@selector(tileMapView:didFailTileNetworkWithError:)]) {
                     [weakSelf.delegate tileMapView:weakSelf didFailTileNetworkWithError:error];
@@ -836,6 +878,7 @@ static inline CGPoint FastWorldPixelForCoord(CLLocationCoordinate2D coord, doubl
             }
         });
     }];
+    self.inFlightTasks[key] = task;
     [task resume];
 }
 
@@ -921,6 +964,36 @@ static inline CGPoint FastWorldPixelForCoord(CLLocationCoordinate2D coord, doubl
         CGPoint mPt = CGPointMake(halfBounds.x + (px.x - centerPx.x), halfBounds.y + (px.y - centerPx.y));
         self.movingDotView.center = mPt;
         self.movingHaloView.center = mPt;
+    }
+}
+
+- (void)setAutoDarkMapEnabled:(BOOL)autoDarkMapEnabled {
+    _autoDarkMapEnabled = autoDarkMapEnabled;
+    if (autoDarkMapEnabled) {
+        [self syncMapStyleWithCurrentTraitCollection];
+    }
+}
+
+- (void)syncMapStyleWithCurrentTraitCollection {
+    if (!self.autoDarkMapEnabled) return;
+    if (self.mapStyle == FastTileMapStyleGaodeSatellite) return;
+    if (@available(iOS 13.0, *)) {
+        BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        if (isDark && self.mapStyle != FastTileMapStyleTencentDark) {
+            self.preferredLightStyle = self.mapStyle;
+            self.mapStyle = FastTileMapStyleTencentDark;
+        } else if (!isDark && self.mapStyle == FastTileMapStyleTencentDark) {
+            self.mapStyle = (self.preferredLightStyle != FastTileMapStyleTencentDark) ? self.preferredLightStyle : FastTileMapStyleGaodeHD;
+        }
+    }
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (@available(iOS 13.0, *)) {
+        if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+            [self syncMapStyleWithCurrentTraitCollection];
+        }
     }
 }
 

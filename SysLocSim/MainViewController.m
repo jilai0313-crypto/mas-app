@@ -12,6 +12,11 @@
 #import "GeminiRouteToolsSheet.h"
 #import "GeminiModalSheets.h"
 #import "SmartRouteGenerator.h"
+#import "BackgroundKeepAliveManager.h"
+#import "PlaceSearchSheet.h"
+#import "JoystickOverlayView.h"
+#import "SimDiagnosticsSheet.h"
+#import "SinglePointConfigSheet.h"
 
 typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     CrosshairStyleCross = 0, // 极简十字准心（默认，中心镂空不挡图）
@@ -19,7 +24,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     CrosshairStyleDot = 2    // 精简圆点
 };
 
-@interface MainViewController () <FastTileMapViewDelegate, CLLocationManagerDelegate, RouteSimEngineDelegate, UIDocumentPickerDelegate>
+@interface MainViewController () <FastTileMapViewDelegate, CLLocationManagerDelegate, RouteSimEngineDelegate, UIDocumentPickerDelegate, JoystickOverlayDelegate>
 
 @property (nonatomic, strong) FastTileMapView *mapView;
 @property (nonatomic, strong) CLLocationManager *locationManager;
@@ -32,7 +37,19 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 
 // 顶部 Gemini 悬浮毛玻璃胶囊栏
 @property (nonatomic, strong) GeminiGlassView *topSearchPill;
+@property (nonatomic, strong) UILabel *topSearchLabel;
+@property (nonatomic, strong) GeminiCircleIconButton *topMapStyleBtn;
+@property (nonatomic, strong) GeminiCircleIconButton *topDiagBtn;
+@property (nonatomic, strong) UIView *activeSimBanner;
+@property (nonatomic, strong) CAGradientLayer *activeBannerGrad;
+@property (nonatomic, strong) UILabel *activeBannerTitle;
+@property (nonatomic, strong) UILabel *activeBannerSub;
+@property (nonatomic, strong) UIImageView *activeBannerIcon;
 @property (nonatomic, strong) GeminiSegmentedPill *modeSegment;
+@property (nonatomic, strong) JoystickOverlayView *joystickView;
+@property (nonatomic, strong) UIButton *singleAdvancedBtn;
+@property (nonatomic, strong) UIStackView *singleAdvancedRow;
+@property (nonatomic, weak, nullable) SimDiagnosticsSheetViewController *presentedDiagSheet;
 
 // 顶部非阻塞轻提示胶囊
 @property (nonatomic, strong) GeminiGlassView *bannerView;
@@ -124,6 +141,110 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 @property (nonatomic, strong) UIButton *followRunnerBtn;
 @property (nonatomic, copy) NSString *activeRouteName;
 
+#pragma mark - v3.4 全局搜索 / 定位自检仪 / 高级参数 / 虚拟摇杆 / GPX 导出
+
+- (void)openPlaceSearchAction {
+    [self triggerLightHaptic];
+    PlaceSearchSheetViewController *sheet = [[PlaceSearchSheetViewController alloc] init];
+    sheet.searchRegion = [self.mapView currentMKRegion];
+    sheet.gcjConvertEnabled = self.gcjConvertEnabled;
+    __weak typeof(self) weakSelf = self;
+    sheet.onSelectCoordinate = ^(CLLocationCoordinate2D mapCoord, NSString *displayName, BOOL lockImmediately) {
+        if (!weakSelf) return;
+        weakSelf.selectedAddress = displayName;
+        [weakSelf selectMapCoordinate:mapCoord centerMap:YES];
+        weakSelf.topSearchLabel.text = displayName;
+        if (lockImmediately) {
+            if ([weakSelf isRouteMode]) {
+                [weakSelf.modeSegment setSelectedSegmentIndex:0 animated:YES];
+                [weakSelf refreshUIForCurrentModeAnimated:YES];
+            }
+            [weakSelf commitSinglePointLockWithWGS84:[weakSelf effectiveWGS84Coordinate]];
+        }
+    };
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)showDiagnosticsAction {
+    [self triggerLightHaptic];
+    SimDiagnosticsSheetViewController *diag = [[SimDiagnosticsSheetViewController alloc] init];
+    if (self.hasLiveGPSCoord) {
+        diag.latestSystemLocation = [[CLLocation alloc] initWithLatitude:self.lastLiveGPSCoord.latitude
+                                                               longitude:self.lastLiveGPSCoord.longitude];
+    }
+    __weak typeof(self) weakSelf = self;
+    diag.onRequestRefreshLocation = ^{
+        [weakSelf.locationManager stopUpdatingLocation];
+        [weakSelf.locationManager startUpdatingLocation];
+    };
+    diag.onRequestStopSimulation = ^{
+        [weakSelf stopAction];
+    };
+    self.presentedDiagSheet = diag;
+    [self presentViewController:diag animated:YES completion:nil];
+}
+
+- (void)showSinglePointConfigAction {
+    [self triggerLightHaptic];
+    SinglePointConfigSheetViewController *cfg = [[SinglePointConfigSheetViewController alloc] init];
+    __weak typeof(self) weakSelf = self;
+    cfg.onSettingsChanged = ^(double altitude, double accuracy, LocationJitterMode jitterMode, BOOL autoDarkMap) {
+        if (!weakSelf) return;
+        weakSelf.mapView.autoDarkMapEnabled = autoDarkMap;
+        if ([LocationSimEngine sharedEngine].isSimulating && ![RouteSimEngine sharedEngine].isRunning) {
+            [weakSelf commitSinglePointLockWithWGS84:[weakSelf effectiveWGS84Coordinate]];
+        } else {
+            [weakSelf showBannerWithText:@"单点高级参数已保存" accentColor:[GeminiTheme accentIndigo]];
+        }
+    };
+    [self presentViewController:cfg animated:YES completion:nil];
+}
+
+- (void)joystickDidMoveWithEastMeters:(double)eastMeters
+                          northMeters:(double)northMeters
+                             speedMPS:(double)speedMPS
+                        courseDegrees:(double)courseDegrees {
+    LocationSimEngine *sim = [LocationSimEngine sharedEngine];
+    if (!sim.isSimulating) {
+        self.selectedMapCoord = self.mapView.centerCoordinate;
+        self.hasUserSelectedCustomPoint = YES;
+        CLLocationCoordinate2D wgs = [self effectiveWGS84Coordinate];
+        SimStorageManager *store = [SimStorageManager sharedManager];
+        [sim startSimulationWithWGS84Coordinate:wgs
+                                       altitude:store.singlePointAltitude
+                             horizontalAccuracy:store.singlePointAccuracy
+                                     jitterMode:LocationJitterModeStationary
+                                   locationName:@"摇杆实时移动"
+                                          error:nil];
+    }
+    NSError *err = nil;
+    if ([sim nudgeByEastMeters:eastMeters northMeters:northMeters speed:speedMPS course:courseDegrees error:&err]) {
+        CLLocationCoordinate2D mc = self.gcjConvertEnabled ? [CoordTransform wgs84ToGcj02:sim.activeWGS84Coordinate] : sim.activeWGS84Coordinate;
+        self.selectedMapCoord = mc;
+        [self.mapView setCenterCoordinate:mc animated:NO];
+        [self updateCoordinateDisplay];
+        [self updateStatusBadge];
+    }
+}
+
+- (void)exportCurrentRouteAsGPX {
+    if (self.plannedRouteCoords.count < 2) {
+        [self showBannerWithText:@"当前没有可导出的路线" accentColor:[GeminiTheme accentCoral]];
+        return;
+    }
+    NSString *name = (self.activeRouteName.length > 0) ? self.activeRouteName : @"Mas_Route";
+    NSString *gpx = [GPXRouteParser gpxStringFromMapCoordinates:self.plannedRouteCoords
+                                                      routeName:name
+                                             convertGCJ02ToWGS84:self.gcjConvertEnabled];
+    NSString *safeFile = [[name stringByReplacingOccurrencesOfString:@"/" withString:@"_"]
+                          stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+    NSString *outPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.gpx", safeFile]];
+    [gpx writeToFile:outPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSURL *fileURL = [NSURL fileURLWithPath:outPath];
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+    [self presentViewController:share animated:YES completion:nil];
+}
+
 @end
 
 @implementation MainViewController
@@ -175,6 +296,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 
     [self setupMapView];
     self.mapView.mapStyle = (FastTileMapStyle)store.mapStyle;
+    self.mapView.autoDarkMapEnabled = store.autoDarkMapEnabled;
     [self setupCrosshair];
     [self setupTopBar];
     [self setupLiveHudCard];
@@ -202,6 +324,19 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
             self.activeRouteName = latestSaved[@"name"] ?: @"上次路线";
             [self.mapView setRouteCoordinates:self.plannedRouteCoords];
         }
+    }
+    [[LocationSimEngine sharedEngine] restorePersistedStateIfNeeded];
+    if ([LocationSimEngine sharedEngine].isSimulating && CLLocationCoordinate2DIsValid([LocationSimEngine sharedEngine].activeWGS84Coordinate)) {
+        CLLocationCoordinate2D wgs = [LocationSimEngine sharedEngine].activeWGS84Coordinate;
+        CLLocationCoordinate2D mc = self.gcjConvertEnabled ? [CoordTransform wgs84ToGcj02:wgs] : wgs;
+        self.selectedMapCoord = mc;
+        self.hasUserSelectedCustomPoint = YES;
+        self.hasCenteredInitialLocation = YES;
+        if ([LocationSimEngine sharedEngine].activeLocationName.length > 0) {
+            self.selectedAddress = [LocationSimEngine sharedEngine].activeLocationName;
+        }
+        [self.mapView setCenterCoordinate:mc zoomLevel:15.5 animated:NO];
+        [self updateCoordinateDisplay];
     }
     [self refreshUIForCurrentModeAnimated:NO];
 }
@@ -244,7 +379,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     __weak typeof(self) weakSelf = self;
     modal.onConfirm = ^(NSArray<NSString *> *values) {
         if (!weakSelf) return;
-        [weakSelf.modeSegment setSelectedSegmentIndex:1 animated:YES];
+        [weakSelf.modeSegment setSelectedSegmentIndex:2 animated:YES];
         NSArray *packed = snap[@"coords"];
         NSMutableArray<NSValue *> *coords = [NSMutableArray array];
         for (NSArray *pair in packed) {
@@ -268,8 +403,12 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     [self presentViewController:modal animated:NO completion:nil];
 }
 
-- (BOOL)isRouteMode {
+- (BOOL)isJoystickMode {
     return self.modeSegment.selectedSegmentIndex == 1;
+}
+
+- (BOOL)isRouteMode {
+    return self.modeSegment.selectedSegmentIndex == 2;
 }
 
 #pragma mark - 触觉反馈与非阻塞顶部轻提示
@@ -501,49 +640,147 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     }
 }
 
-#pragma mark - 2. 顶部 Gemini 悬浮毛玻璃胶囊栏
+#pragma mark - 2. 顶部苹果风悬浮搜索胶囊 + 圆形功能钮 + 激活态 Banner
 
 - (void)setupTopBar {
-    self.topSearchPill = [[GeminiGlassView alloc] initWithCornerRadius:22.0 elevated:YES];
+    // 左侧可点击地点搜索胶囊
+    self.topSearchPill = [[GeminiGlassView alloc] initWithCornerRadius:21.0 elevated:YES];
     [self.view addSubview:self.topSearchPill];
 
-    UIStackView *modeRow = [[UIStackView alloc] init];
-    modeRow.translatesAutoresizingMaskIntoConstraints = NO;
-    modeRow.axis = UILayoutConstraintAxisHorizontal;
-    modeRow.spacing = 7.0;
-    modeRow.alignment = UIStackViewAlignmentCenter;
-    [self.topSearchPill.contentView addSubview:modeRow];
+    UITapGestureRecognizer *searchTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openPlaceSearchAction)];
+    [self.topSearchPill addGestureRecognizer:searchTap];
 
-    // 左侧轻盈 Gemini 星芒徽章图标
-    UIImageView *sparkleIcon = [[UIImageView alloc] initWithImage:[self symbolImageNamed:@"sparkles" pointSize:15.0 weight:UIImageSymbolWeightSemibold]];
-    sparkleIcon.tintColor = [GeminiTheme accentIndigo];
-    sparkleIcon.contentMode = UIViewContentModeScaleAspectFit;
-    [sparkleIcon.widthAnchor constraintEqualToConstant:22.0].active = YES;
-    [sparkleIcon.heightAnchor constraintEqualToConstant:22.0].active = YES;
+    UIImageView *magIcon = [[UIImageView alloc] initWithImage:[self symbolImageNamed:@"magnifyingglass" pointSize:14.5 weight:UIImageSymbolWeightSemibold]];
+    magIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    magIcon.tintColor = [GeminiTheme accentIndigo];
+    [self.topSearchPill.contentView addSubview:magIcon];
 
-    self.modeSegment = [[GeminiSegmentedPill alloc] initWithTitles:@[@"单点定位", @"路线模拟"]
-                                                       symbolNames:@[@"mappin.and.ellipse", @"figure.run"]];
-    [self.modeSegment.heightAnchor constraintEqualToConstant:34.0].active = YES;
-    [self.modeSegment addTarget:self action:@selector(modeChangedAction) forControlEvents:UIControlEventValueChanged];
+    self.topSearchLabel = [[UILabel alloc] init];
+    self.topSearchLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.topSearchLabel.text = @"Mas · 搜索地点、POI 或坐标";
+    self.topSearchLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    self.topSearchLabel.textColor = [GeminiTheme textPrimaryColor];
+    [self.topSearchPill.contentView addSubview:self.topSearchLabel];
 
-    UIButton *favBtn = [self createTopIconButtonWithSymbol:@"bookmark.fill" action:@selector(showFavoritesAction)];
-    UIButton *coordBtn = [self createTopIconButtonWithSymbol:@"scope" action:@selector(showManualInputAction)];
+    // 右侧两枚 42pt 悬浮圆形按钮（底图切换 + 定位生效自检仪）
+    self.topMapStyleBtn = [[GeminiCircleIconButton alloc] initWithSymbolName:@"map.fill" pointSize:16.0];
+    [self.topMapStyleBtn addTarget:self action:@selector(showMapStylePickerAction) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.topMapStyleBtn];
 
-    [modeRow addArrangedSubview:sparkleIcon];
-    [modeRow addArrangedSubview:self.modeSegment];
-    [modeRow addArrangedSubview:favBtn];
-    [modeRow addArrangedSubview:coordBtn];
+    self.topDiagBtn = [[GeminiCircleIconButton alloc] initWithSymbolName:@"waveform.path.ecg" pointSize:16.0];
+    self.topDiagBtn.showStatusDot = YES;
+    self.topDiagBtn.statusDotColor = [UIColor systemGrayColor];
+    [self.topDiagBtn addTarget:self action:@selector(showDiagnosticsAction) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.topDiagBtn];
+
+    // 激活态靛蓝渐变 Banner（仿参考图顶部圆角 Banner，平时收起不挡地图）
+    self.activeSimBanner = [[UIView alloc] init];
+    self.activeSimBanner.translatesAutoresizingMaskIntoConstraints = NO;
+    self.activeSimBanner.layer.cornerRadius = 20.0;
+    self.activeSimBanner.layer.cornerCurve = kCACornerCurveContinuous;
+    self.activeSimBanner.clipsToBounds = YES;
+    self.activeSimBanner.hidden = YES;
+    [self.view addSubview:self.activeSimBanner];
+
+    self.activeBannerGrad = [CAGradientLayer layer];
+    self.activeBannerGrad.startPoint = CGPointMake(0.0, 0.2);
+    self.activeBannerGrad.endPoint = CGPointMake(1.0, 0.8);
+    self.activeBannerGrad.colors = [GeminiTheme primaryGradientCGColors];
+    [self.activeSimBanner.layer insertSublayer:self.activeBannerGrad atIndex:0];
+
+    UIView *iconCircle = [[UIView alloc] init];
+    iconCircle.translatesAutoresizingMaskIntoConstraints = NO;
+    iconCircle.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.18];
+    iconCircle.layer.cornerRadius = 17.0;
+    [self.activeSimBanner addSubview:iconCircle];
+
+    self.activeBannerIcon = [[UIImageView alloc] initWithImage:[self symbolImageNamed:@"location.fill" pointSize:14.5 weight:UIImageSymbolWeightSemibold]];
+    self.activeBannerIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    self.activeBannerIcon.tintColor = [UIColor whiteColor];
+    [iconCircle addSubview:self.activeBannerIcon];
+
+    self.activeBannerTitle = [[UILabel alloc] init];
+    self.activeBannerTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    self.activeBannerTitle.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightBold];
+    self.activeBannerTitle.textColor = [UIColor whiteColor];
+    [self.activeSimBanner addSubview:self.activeBannerTitle];
+
+    self.activeBannerSub = [[UILabel alloc] init];
+    self.activeBannerSub.translatesAutoresizingMaskIntoConstraints = NO;
+    self.activeBannerSub.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    self.activeBannerSub.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.86];
+    [self.activeSimBanner addSubview:self.activeBannerSub];
+
+    UIButton *bannerStopBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    bannerStopBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    bannerStopBtn.backgroundColor = [UIColor whiteColor];
+    [bannerStopBtn setTitle:@"停止" forState:UIControlStateNormal];
+    [bannerStopBtn setTitleColor:[GeminiTheme accentIndigo] forState:UIControlStateNormal];
+    bannerStopBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+    bannerStopBtn.layer.cornerRadius = 14.0;
+    bannerStopBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    [bannerStopBtn addTarget:self action:@selector(stopAction) forControlEvents:UIControlEventTouchUpInside];
+    [bannerStopBtn gemini_enableSpringTapFeedback];
+    [self.activeSimBanner addSubview:bannerStopBtn];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.topSearchPill.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:6.0],
-        [self.topSearchPill.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12.0],
-        [self.topSearchPill.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12.0],
+        [self.topSearchPill.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],
+        [self.topSearchPill.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14.0],
+        [self.topSearchPill.heightAnchor constraintEqualToConstant:42.0],
 
-        [modeRow.topAnchor constraintEqualToAnchor:self.topSearchPill.contentView.topAnchor constant:6.0],
-        [modeRow.leadingAnchor constraintEqualToAnchor:self.topSearchPill.contentView.leadingAnchor constant:10.0],
-        [modeRow.trailingAnchor constraintEqualToAnchor:self.topSearchPill.contentView.trailingAnchor constant:-8.0],
-        [modeRow.bottomAnchor constraintEqualToAnchor:self.topSearchPill.contentView.bottomAnchor constant:-6.0]
+        [self.topMapStyleBtn.centerYAnchor constraintEqualToAnchor:self.topSearchPill.centerYAnchor],
+        [self.topMapStyleBtn.leadingAnchor constraintEqualToAnchor:self.topSearchPill.trailingAnchor constant:8.0],
+        [self.topMapStyleBtn.widthAnchor constraintEqualToConstant:42.0],
+        [self.topMapStyleBtn.heightAnchor constraintEqualToConstant:42.0],
+
+        [self.topDiagBtn.centerYAnchor constraintEqualToAnchor:self.topSearchPill.centerYAnchor],
+        [self.topDiagBtn.leadingAnchor constraintEqualToAnchor:self.topMapStyleBtn.trailingAnchor constant:8.0],
+        [self.topDiagBtn.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-14.0],
+        [self.topDiagBtn.widthAnchor constraintEqualToConstant:42.0],
+        [self.topDiagBtn.heightAnchor constraintEqualToConstant:42.0],
+
+        [magIcon.leadingAnchor constraintEqualToAnchor:self.topSearchPill.contentView.leadingAnchor constant:14.0],
+        [magIcon.centerYAnchor constraintEqualToAnchor:self.topSearchPill.contentView.centerYAnchor],
+        [magIcon.widthAnchor constraintEqualToConstant:16.0],
+        [magIcon.heightAnchor constraintEqualToConstant:16.0],
+
+        [self.topSearchLabel.leadingAnchor constraintEqualToAnchor:magIcon.trailingAnchor constant:8.0],
+        [self.topSearchLabel.trailingAnchor constraintEqualToAnchor:self.topSearchPill.contentView.trailingAnchor constant:-12.0],
+        [self.topSearchLabel.centerYAnchor constraintEqualToAnchor:self.topSearchPill.contentView.centerYAnchor],
+
+        [self.activeSimBanner.topAnchor constraintEqualToAnchor:self.topSearchPill.bottomAnchor constant:8.0],
+        [self.activeSimBanner.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14.0],
+        [self.activeSimBanner.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-14.0],
+        [self.activeSimBanner.heightAnchor constraintEqualToConstant:54.0],
+
+        [iconCircle.leadingAnchor constraintEqualToAnchor:self.activeSimBanner.leadingAnchor constant:12.0],
+        [iconCircle.centerYAnchor constraintEqualToAnchor:self.activeSimBanner.centerYAnchor],
+        [iconCircle.widthAnchor constraintEqualToConstant:34.0],
+        [iconCircle.heightAnchor constraintEqualToConstant:34.0],
+
+        [self.activeBannerIcon.centerXAnchor constraintEqualToAnchor:iconCircle.centerXAnchor],
+        [self.activeBannerIcon.centerYAnchor constraintEqualToAnchor:iconCircle.centerYAnchor],
+
+        [bannerStopBtn.trailingAnchor constraintEqualToAnchor:self.activeSimBanner.trailingAnchor constant:-12.0],
+        [bannerStopBtn.centerYAnchor constraintEqualToAnchor:self.activeSimBanner.centerYAnchor],
+        [bannerStopBtn.widthAnchor constraintEqualToConstant:58.0],
+        [bannerStopBtn.heightAnchor constraintEqualToConstant:28.0],
+
+        [self.activeBannerTitle.topAnchor constraintEqualToAnchor:self.activeSimBanner.topAnchor constant:10.0],
+        [self.activeBannerTitle.leadingAnchor constraintEqualToAnchor:iconCircle.trailingAnchor constant:10.0],
+        [self.activeBannerTitle.trailingAnchor constraintEqualToAnchor:bannerStopBtn.leadingAnchor constant:-8.0],
+
+        [self.activeBannerSub.topAnchor constraintEqualToAnchor:self.activeBannerTitle.bottomAnchor constant:2.0],
+        [self.activeBannerSub.leadingAnchor constraintEqualToAnchor:self.activeBannerTitle.leadingAnchor],
+        [self.activeBannerSub.trailingAnchor constraintEqualToAnchor:self.activeBannerTitle.trailingAnchor]
     ]];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.activeBannerGrad && !self.activeSimBanner.hidden) {
+        self.activeBannerGrad.frame = self.activeSimBanner.bounds;
+    }
 }
 
 - (UIButton *)createTopIconButtonWithSymbol:(NSString *)symbolName action:(SEL)action {
@@ -899,6 +1136,13 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     bodyStack.spacing = 8.0;
     [self.panelBodyContainer addSubview:bodyStack];
 
+    // 三模式悬浮分段胶囊（单点 | 摇杆 | 路线）
+    self.modeSegment = [[GeminiSegmentedPill alloc] initWithTitles:@[@"单点", @"摇杆", @"路线"]
+                                                       symbolNames:@[@"mappin.and.ellipse", @"gamecontroller.fill", @"figure.run"]];
+    [self.modeSegment.heightAnchor constraintEqualToConstant:36.0].active = YES;
+    [self.modeSegment addTarget:self action:@selector(modeChangedAction) forControlEvents:UIControlEventValueChanged];
+    [bodyStack addArrangedSubview:self.modeSegment];
+
     // 内嵌地址、实时遥测与多圈总进度条卡片（Gemini 浅蓝灰柔和衬底 R=18pt）
     UIView *infoBox = [[UIView alloc] init];
     infoBox.backgroundColor = [GeminiTheme innerSurfaceColor];
@@ -1086,10 +1330,35 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 
     [bodyStack addArrangedSubview:self.routeControlsStack];
 
-    // 国内地图纠偏条
+    // 虚拟摇杆面板（摇杆模式显示）
+    self.joystickView = [[JoystickOverlayView alloc] init];
+    self.joystickView.delegate = self;
+    self.joystickView.hidden = YES;
+    [bodyStack addArrangedSubview:self.joystickView];
+
+    // 单点扩展行：国内地图纠偏 + 高级参数（海拔/精度/微漂）
     self.gcjToggleBtn = [self createTogglePillButtonWithAction:@selector(toggleGCJAction)];
     self.gcjToggleBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
-    [bodyStack addArrangedSubview:self.gcjToggleBtn];
+
+    self.singleAdvancedBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.singleAdvancedBtn setTitle:@"高级参数 · 预设" forState:UIControlStateNormal];
+    [self.singleAdvancedBtn setImage:[self symbolImageNamed:@"slider.horizontal.3" pointSize:11.5 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
+    [self.singleAdvancedBtn setTitleColor:[GeminiTheme accentIndigo] forState:UIControlStateNormal];
+    self.singleAdvancedBtn.tintColor = [GeminiTheme accentIndigo];
+    self.singleAdvancedBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    self.singleAdvancedBtn.backgroundColor = [[GeminiTheme accentIndigo] colorWithAlphaComponent:0.12];
+    self.singleAdvancedBtn.layer.cornerRadius = 11.0;
+    self.singleAdvancedBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    self.singleAdvancedBtn.imageEdgeInsets = UIEdgeInsetsMake(0, -3, 0, 3);
+    [self.singleAdvancedBtn.heightAnchor constraintEqualToConstant:30.0].active = YES;
+    [self.singleAdvancedBtn addTarget:self action:@selector(showSinglePointConfigAction) forControlEvents:UIControlEventTouchUpInside];
+    [self.singleAdvancedBtn gemini_enableSpringTapFeedback];
+
+    self.singleAdvancedRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.gcjToggleBtn, self.singleAdvancedBtn]];
+    self.singleAdvancedRow.axis = UILayoutConstraintAxisHorizontal;
+    self.singleAdvancedRow.distribution = UIStackViewDistributionFillEqually;
+    self.singleAdvancedRow.spacing = 8.0;
+    [bodyStack addArrangedSubview:self.singleAdvancedRow];
 
     // 底部 Gemini 极光渐变主操作按钮 + 柔光还原按钮（同心 R=18pt）
     self.startButton = [[GeminiGradientButton alloc] initWithFrame:CGRectZero];
@@ -1408,11 +1677,16 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 
 - (void)refreshUIForCurrentModeAnimated:(BOOL)animated {
     BOOL routeMode = [self isRouteMode];
+    BOOL joystickMode = [self isJoystickMode];
+    BOOL singleMode = (!routeMode && !joystickMode);
     BOOL running = [RouteSimEngine sharedEngine].isRunning;
 
     void (^updates)(void) = ^{
         self.routeControlsStack.hidden = !routeMode;
         self.routeControlsStack.alpha = routeMode ? 1.0 : 0.0;
+        self.joystickView.hidden = !joystickMode;
+        self.joystickView.alpha = joystickMode ? 1.0 : 0.0;
+        self.singleAdvancedBtn.hidden = !singleMode;
         self.runProgressBar.hidden = !(routeMode && running);
         self.followRunnerCard.hidden = !running;
         if (routeMode) {
@@ -1427,6 +1701,15 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
                 [self.startButton setGradientCGColors:[GeminiTheme primaryGradientCGColors] animated:animated];
             }
             [self updateRouteSummaryText];
+        } else if (joystickMode) {
+            if (!running) {
+                [self.mapView setMovingRunnerCoordinate:kCLLocationCoordinate2DInvalid valid:NO];
+            }
+            [self.topRightActionBtn setTitle:@"收藏此点" forState:UIControlStateNormal];
+            [self.topRightActionBtn setImage:[self symbolImageNamed:@"star.fill" pointSize:11.5 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
+            [self.startButton setTitle:([LocationSimEngine sharedEngine].isSimulating ? @"重置摇杆起点" : @"锁定中心为起点") forState:UIControlStateNormal];
+            [self.startButton setGradientCGColors:[GeminiTheme primaryGradientCGColors] animated:animated];
+            [self updateCoordinateDisplay];
         } else {
             if (!running) {
                 [self.mapView setMovingRunnerCoordinate:kCLLocationCoordinate2DInvalid valid:NO];
@@ -1434,7 +1717,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
             [self.mapView setSelectedPinCoordinate:kCLLocationCoordinate2DInvalid valid:NO];
             [self.topRightActionBtn setTitle:@"收藏此点" forState:UIControlStateNormal];
             [self.topRightActionBtn setImage:[self symbolImageNamed:@"star.fill" pointSize:11.5 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
-            [self.startButton setTitle:@"开启全局定位" forState:UIControlStateNormal];
+            [self.startButton setTitle:@"锁定此位置" forState:UIControlStateNormal];
             [self.startButton setGradientCGColors:[GeminiTheme primaryGradientCGColors] animated:animated];
             [self updateCoordinateDisplay];
         }
@@ -1507,6 +1790,9 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
             case GeminiRouteToolActionClearRoute:
                 weakSelf.manualDrawEnabled = NO;
                 [weakSelf clearRouteWaypoints];
+                break;
+            case GeminiRouteToolActionExportGPX:
+                [weakSelf exportCurrentRouteAsGPX];
                 break;
             case GeminiRouteToolActionToggleKeepAlive:
                 weakSelf.backgroundKeepAliveEnabled = !weakSelf.backgroundKeepAliveEnabled;
@@ -2065,22 +2351,46 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 }
 
 - (void)updateStatusBadge {
-    if ([RouteSimEngine sharedEngine].isRunning) {
-        BOOL paused = [RouteSimEngine sharedEngine].isPaused;
+    RouteSimEngine *route = [RouteSimEngine sharedEngine];
+    LocationSimEngine *sim = [LocationSimEngine sharedEngine];
+    if (route.isRunning) {
+        BOOL paused = route.isPaused;
         [self.statusBadge setText:(paused ? @"路线已暂停" : @"路线推进中")
                       accentColor:[GeminiTheme accentCoral]
                           pulsing:!paused];
         self.hudStatusDot.backgroundColor = [GeminiTheme accentCoral];
-    } else if ([LocationSimEngine sharedEngine].isSimulating) {
+        self.topDiagBtn.statusDotColor = [GeminiTheme accentCoral];
+        self.activeSimBanner.hidden = NO;
+        self.hudCardView.hidden = YES;
+        self.activeBannerIcon.image = [self symbolImageNamed:@"figure.run" pointSize:14.5 weight:UIImageSymbolWeightSemibold];
+        self.activeBannerTitle.text = [NSString stringWithFormat:@"%@ · 第 %ld/%ld 圈",
+                                       (self.activeRouteName ?: @"路线模拟"), (long)route.currentLap, (long)route.targetLaps];
+        self.activeBannerSub.text = [NSString stringWithFormat:@"累计 %.2f km · %@",
+                                     route.cumulativeDistance / 1000.0, (paused ? @"已暂停" : @"全系统实时推进中")];
+    } else if (sim.isSimulating) {
         [self.statusBadge setText:@"全局定位生效"
                       accentColor:[GeminiTheme accentEmerald]
                           pulsing:YES];
         self.hudStatusDot.backgroundColor = [GeminiTheme accentEmerald];
+        self.topDiagBtn.statusDotColor = [GeminiTheme accentEmerald];
+        self.activeSimBanner.hidden = NO;
+        self.hudCardView.hidden = YES;
+        self.activeBannerIcon.image = [self symbolImageNamed:@"location.fill" pointSize:14.5 weight:UIImageSymbolWeightSemibold];
+        self.activeBannerTitle.text = [NSString stringWithFormat:@"已锁定 · %@",
+                                       (sim.activeLocationName.length > 0 ? sim.activeLocationName : self.selectedAddress)];
+        self.activeBannerSub.text = [NSString stringWithFormat:@"WGS %.5f, %.5f · 海拔 %.0fm · 后台保活中",
+                                     sim.activeWGS84Coordinate.latitude, sim.activeWGS84Coordinate.longitude, sim.activeAltitude];
     } else {
         [self.statusBadge setText:@"真实定位"
                       accentColor:[GeminiTheme textSecondaryColor]
                           pulsing:NO];
         self.hudStatusDot.backgroundColor = [UIColor systemGrayColor];
+        self.topDiagBtn.statusDotColor = [UIColor systemGrayColor];
+        self.activeSimBanner.hidden = YES;
+        self.hudCardView.hidden = NO;
+    }
+    if (!self.activeSimBanner.hidden) {
+        self.activeBannerGrad.frame = self.activeSimBanner.bounds;
     }
 }
 
@@ -2244,17 +2554,51 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 
     [[RouteSimEngine sharedEngine] stopAndKeepLocation:YES];
     [self.mapView setMovingRunnerCoordinate:kCLLocationCoordinate2DInvalid valid:NO];
-    // 单点开启时直接以当前屏幕中心准心为准，所见即所得
     self.selectedMapCoord = self.mapView.centerCoordinate;
     self.hasUserSelectedCustomPoint = YES;
     [self updateCoordinateDisplay];
     CLLocationCoordinate2D wgs = [self effectiveWGS84Coordinate];
+
+    // 跨城瞬移风控冷却提醒（5 分钟内跳跃 > 50km）
+    LocationSimEngine *sim = [LocationSimEngine sharedEngine];
+    if (sim.lastTeleportDate && CLLocationCoordinate2DIsValid(sim.lastTeleportCoordinate)) {
+        NSTimeInterval dt = [[NSDate date] timeIntervalSinceDate:sim.lastTeleportDate];
+        CLLocationDistance jump = [LocationSimEngine distanceFromCoordinate:sim.lastTeleportCoordinate toCoordinate:wgs];
+        if (dt < 300.0 && jump > 50000.0) {
+            GeminiInputModalViewController *warn = [[GeminiInputModalViewController alloc] init];
+            warn.modalTitle = @"跨城瞬移风控提示";
+            warn.modalSubtitle = [NSString stringWithFormat:@"新目标距上次定位 %.0f km，间隔仅 %.0f 秒。高频跨城可能触发部分 App 异地校验，确认立即切换？",
+                                  jump / 1000.0, dt];
+            warn.headerSymbol = @"exclamationmark.triangle.fill";
+            warn.fields = @[];
+            warn.confirmTitle = @"确认切换";
+            __weak typeof(self) weakSelf = self;
+            warn.onConfirm = ^(NSArray<NSString *> *values) {
+                [weakSelf commitSinglePointLockWithWGS84:wgs];
+            };
+            [self presentViewController:warn animated:NO completion:nil];
+            return;
+        }
+    }
+    [self commitSinglePointLockWithWGS84:wgs];
+}
+
+- (void)commitSinglePointLockWithWGS84:(CLLocationCoordinate2D)wgs {
+    SimStorageManager *store = [SimStorageManager sharedManager];
     NSError *err = nil;
-    BOOL ok = [[LocationSimEngine sharedEngine] startSimulationWithWGS84Coordinate:wgs altitude:15.0 error:&err];
+    BOOL ok = [[LocationSimEngine sharedEngine] startSimulationWithWGS84Coordinate:wgs
+                                                                          altitude:store.singlePointAltitude
+                                                                horizontalAccuracy:store.singlePointAccuracy
+                                                                        jitterMode:(LocationJitterMode)store.singlePointJitterMode
+                                                                      locationName:self.selectedAddress
+                                                                             error:&err];
     [self updateStatusBadge];
+    if ([self isJoystickMode]) {
+        [self.startButton setTitle:(ok ? @"重置摇杆起点" : @"锁定中心为起点") forState:UIControlStateNormal];
+    }
 
     if (ok) {
-        [self showBannerWithText:@"全局定位已开启 · 已同步至系统 locationd" accentColor:[GeminiTheme accentEmerald]];
+        [self showBannerWithText:@"全局定位已锁定 · 支持后台保活" accentColor:[GeminiTheme accentEmerald]];
     } else {
         [self showToastWithTitle:@"开启失败" message:err.localizedDescription ?: @"未知错误"];
     }
@@ -2534,6 +2878,9 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     self.lastLiveGPSCoord = latest.coordinate;
     self.hasLiveGPSCoord = YES;
     [self updateLiveHudForce:NO];
+    if (self.presentedDiagSheet) {
+        [self.presentedDiagSheet refreshWithSystemLocation:latest];
+    }
 
     // 跑步推进时由 RouteSimEngine 合批渲染，避免模拟坐标回流造成重复重绘
     if (![RouteSimEngine sharedEngine].isRunning) {
@@ -2578,6 +2925,110 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     modal.fields = @[];
     modal.confirmTitle = @"好的";
     [self presentViewController:modal animated:NO completion:nil];
+}
+
+#pragma mark - v3.4 全局搜索 / 定位自检仪 / 高级参数 / 虚拟摇杆 / GPX 导出
+
+- (void)openPlaceSearchAction {
+    [self triggerLightHaptic];
+    PlaceSearchSheetViewController *sheet = [[PlaceSearchSheetViewController alloc] init];
+    sheet.searchRegion = [self.mapView currentMKRegion];
+    sheet.gcjConvertEnabled = self.gcjConvertEnabled;
+    __weak typeof(self) weakSelf = self;
+    sheet.onSelectCoordinate = ^(CLLocationCoordinate2D mapCoord, NSString *displayName, BOOL lockImmediately) {
+        if (!weakSelf) return;
+        weakSelf.selectedAddress = displayName;
+        [weakSelf selectMapCoordinate:mapCoord centerMap:YES];
+        weakSelf.topSearchLabel.text = displayName;
+        if (lockImmediately) {
+            if ([weakSelf isRouteMode]) {
+                [weakSelf.modeSegment setSelectedSegmentIndex:0 animated:YES];
+                [weakSelf refreshUIForCurrentModeAnimated:YES];
+            }
+            [weakSelf commitSinglePointLockWithWGS84:[weakSelf effectiveWGS84Coordinate]];
+        }
+    };
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)showDiagnosticsAction {
+    [self triggerLightHaptic];
+    SimDiagnosticsSheetViewController *diag = [[SimDiagnosticsSheetViewController alloc] init];
+    if (self.hasLiveGPSCoord) {
+        diag.latestSystemLocation = [[CLLocation alloc] initWithLatitude:self.lastLiveGPSCoord.latitude
+                                                               longitude:self.lastLiveGPSCoord.longitude];
+    }
+    __weak typeof(self) weakSelf = self;
+    diag.onRequestRefreshLocation = ^{
+        [weakSelf.locationManager stopUpdatingLocation];
+        [weakSelf.locationManager startUpdatingLocation];
+    };
+    diag.onRequestStopSimulation = ^{
+        [weakSelf stopAction];
+    };
+    self.presentedDiagSheet = diag;
+    [self presentViewController:diag animated:YES completion:nil];
+}
+
+- (void)showSinglePointConfigAction {
+    [self triggerLightHaptic];
+    SinglePointConfigSheetViewController *cfg = [[SinglePointConfigSheetViewController alloc] init];
+    __weak typeof(self) weakSelf = self;
+    cfg.onSettingsChanged = ^(double altitude, double accuracy, LocationJitterMode jitterMode, BOOL autoDarkMap) {
+        if (!weakSelf) return;
+        weakSelf.mapView.autoDarkMapEnabled = autoDarkMap;
+        if ([LocationSimEngine sharedEngine].isSimulating && ![RouteSimEngine sharedEngine].isRunning) {
+            [weakSelf commitSinglePointLockWithWGS84:[weakSelf effectiveWGS84Coordinate]];
+        } else {
+            [weakSelf showBannerWithText:@"单点高级参数已保存" accentColor:[GeminiTheme accentIndigo]];
+        }
+    };
+    [self presentViewController:cfg animated:YES completion:nil];
+}
+
+- (void)joystickDidMoveWithEastMeters:(double)eastMeters
+                          northMeters:(double)northMeters
+                             speedMPS:(double)speedMPS
+                        courseDegrees:(double)courseDegrees {
+    LocationSimEngine *sim = [LocationSimEngine sharedEngine];
+    if (!sim.isSimulating) {
+        self.selectedMapCoord = self.mapView.centerCoordinate;
+        self.hasUserSelectedCustomPoint = YES;
+        CLLocationCoordinate2D wgs = [self effectiveWGS84Coordinate];
+        SimStorageManager *store = [SimStorageManager sharedManager];
+        [sim startSimulationWithWGS84Coordinate:wgs
+                                       altitude:store.singlePointAltitude
+                             horizontalAccuracy:store.singlePointAccuracy
+                                     jitterMode:LocationJitterModeStationary
+                                   locationName:@"摇杆实时移动"
+                                          error:nil];
+    }
+    NSError *err = nil;
+    if ([sim nudgeByEastMeters:eastMeters northMeters:northMeters speed:speedMPS course:courseDegrees error:&err]) {
+        CLLocationCoordinate2D mc = self.gcjConvertEnabled ? [CoordTransform wgs84ToGcj02:sim.activeWGS84Coordinate] : sim.activeWGS84Coordinate;
+        self.selectedMapCoord = mc;
+        [self.mapView setCenterCoordinate:mc animated:NO];
+        [self updateCoordinateDisplay];
+        [self updateStatusBadge];
+    }
+}
+
+- (void)exportCurrentRouteAsGPX {
+    if (self.plannedRouteCoords.count < 2) {
+        [self showBannerWithText:@"当前没有可导出的路线" accentColor:[GeminiTheme accentCoral]];
+        return;
+    }
+    NSString *name = (self.activeRouteName.length > 0) ? self.activeRouteName : @"Mas_Route";
+    NSString *gpx = [GPXRouteParser gpxStringFromMapCoordinates:self.plannedRouteCoords
+                                                      routeName:name
+                                             convertGCJ02ToWGS84:self.gcjConvertEnabled];
+    NSString *safeFile = [[name stringByReplacingOccurrencesOfString:@"/" withString:@"_"]
+                          stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+    NSString *outPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.gpx", safeFile]];
+    [gpx writeToFile:outPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSURL *fileURL = [NSURL fileURLWithPath:outPath];
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+    [self presentViewController:share animated:YES completion:nil];
 }
 
 @end
