@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,53 +24,35 @@ jobs:
       - name: Install Debian/Kali build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bash curl wget sudo build-essential pkg-config fakeroot git perl unzip zip xz-utils dpkg python3 ca-certificates file libxml2 libzstd1 zlib1g libssl-dev libplist-dev libplist++-dev
-          if ! sudo apt-get install -y libtinfo5 2>/dev/null; then
-            if [ -e /lib/x86_64-linux-gnu/libtinfo.so.6 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
-              sudo ln -s /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5
-            fi
+          sudo apt-get install -y bash curl wget build-essential pkg-config fakeroot git perl unzip zip xz-utils dpkg python3 ca-certificates file libssl-dev libplist-dev zlib1g-dev
+          for pkg in libxml2 libzstd1 libtinfo5; do
+            sudo apt-get install -y "$pkg" 2>/dev/null || true
+          done
+          if [ -e /lib/x86_64-linux-gnu/libtinfo.so.6 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
+            sudo ln -s /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5
           fi
 
       - name: Setup Linux Theos + iOSToolchain + Procursus ldid + iPhoneOS16.5.sdk
         run: |
           export THEOS="$HOME/theos"
-          CI=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" || true
-
-          if [ ! -d "$THEOS/makefiles" ]; then
-            rm -rf "$THEOS"
-            git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
-          fi
-
+          rm -rf "$THEOS"
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
           mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
 
-          if [ ! -x "$THEOS/toolchain/linux/iphone/bin/clang" ]; then
-            echo "Downloading official Linux iOS cross-toolchain (L1ghtmann/llvm-project)..."
-            curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" | tar -xJf - -C "$THEOS/toolchain/"
-          fi
+          echo "Downloading official Linux iOS cross-toolchain (L1ghtmann/llvm-project)..."
+          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" | tar -xJf - -C "$THEOS/toolchain/"
 
-          # 强制使用最新 Linux Procursus ldid（若预编译二进制缺旧版动态库则自动源码秒编，100% 写入 XML + DER 权限）
-          echo "Installing latest Procursus ldid..."
-          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" -o /tmp/ldid_procursus || true
-          chmod +x /tmp/ldid_procursus 2>/dev/null || true
-          if [ ! -x /tmp/ldid_procursus ] || ldd /tmp/ldid_procursus 2>/dev/null | grep -q "not found"; then
-            echo "Building ProcursusTeam/ldid natively from source..."
-            rm -rf /tmp/ldid_src
-            git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid_src
-            make -C /tmp/ldid_src -j2
-            cp -f /tmp/ldid_src/ldid /tmp/ldid_procursus
-            chmod +x /tmp/ldid_procursus
-          fi
-          sudo cp -f /tmp/ldid_procursus /usr/local/bin/ldid
+          echo "Building ProcursusTeam/ldid natively..."
+          rm -rf /tmp/ldid_src
+          git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid_src
+          make -C /tmp/ldid_src -j2
+          sudo cp -f /tmp/ldid_src/ldid /usr/local/bin/ldid
           mkdir -p "$THEOS/toolchain/linux/iphone/bin" "$THEOS/bin"
-          cp -f /tmp/ldid_procursus "$THEOS/toolchain/linux/iphone/bin/ldid"
-          cp -f /tmp/ldid_procursus "$THEOS/bin/ldid"
+          cp -f /tmp/ldid_src/ldid "$THEOS/toolchain/linux/iphone/bin/ldid"
+          cp -f /tmp/ldid_src/ldid "$THEOS/bin/ldid"
 
-          # 安装 theos/sdks 官方修补版 iPhoneOS16.5.sdk（含私有框架 .tbd，彻底告别 macOS Xcode 18 SDK 差异）
-          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
-            rm -rf "$THEOS/sdks"/iPhoneOS*.sdk
-            echo "Downloading patched iPhoneOS16.5.sdk from theos/sdks releases..."
-            curl -fsSL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" | tar -xJf - -C "$THEOS/sdks/"
-          fi
+          echo "Downloading patched iPhoneOS16.5.sdk from theos/sdks releases..."
+          curl -fsSL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" | tar -xJf - -C "$THEOS/sdks/"
 
           ls -la "$THEOS/sdks"
           "$THEOS/toolchain/linux/iphone/bin/clang" --version
