@@ -33,9 +33,8 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           ln -s "$SDK_PATH" "$HOME/theos/sdks/$SDK_NAME"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-          echo "Linked SDK: $SDK_PATH"
 
-      - name: Prepare build workspace (supports nested SysLocSim/ or flat repo root)
+      - name: Prepare build workspace & unique build version
         run: |
           rm -rf build_src
           if [ -d "SysLocSim" ] && [ -f "SysLocSim/Makefile" ]; then
@@ -47,7 +46,12 @@ jobs:
             cp -f postinst postrm build_src/layout/DEBIAN/ 2>/dev/null || true
           fi
 
-          # 保底确保 entitlements.plist 完整存在，绝不缺失系统定位模拟权限
+          # 自动给版本号附加构建号（例如 3.3.1-5），彻底杜绝 GitHub CDN 同名缓存冲突
+          BASE_VER=$(grep -E '^Version:' build_src/control | awk '{print $2}' | tr -d '\r' | cut -d'-' -f1)
+          FULL_VER="${BASE_VER}-${GITHUB_RUN_NUMBER}"
+          sed -i '' "s/^Version:.*/Version: ${FULL_VER}/" build_src/control
+          echo "Building version: ${FULL_VER}"
+
           if [ ! -s "build_src/entitlements.plist" ]; then
             cat > build_src/entitlements.plist << 'ENT_EOF'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -86,14 +90,11 @@ jobs:
           make clean
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
 
-          # 强校验：解压刚刚生成的 .deb，确认主二进制已真正签入 com.apple.locationd.simulation
           DEB_FILE=$(ls -t packages/*.deb | head -n 1)
           rm -rf verify_deb && mkdir -p verify_deb
           dpkg-deb -x "$DEB_FILE" verify_deb
           BIN_PATH=$(find verify_deb -type f -name "SysLocSim" | head -n 1)
-          echo "Checking entitlements on: $BIN_PATH"
           if ! ldid -e "$BIN_PATH" | grep -q "com.apple.locationd.simulation"; then
-            echo "Re-signing binary inside .deb with ldid -Sentitlements.plist..."
             rm -rf repack_deb && mkdir -p repack_deb
             dpkg-deb -R "$DEB_FILE" repack_deb
             REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
@@ -101,7 +102,6 @@ jobs:
             ldid -e "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
             dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
           fi
-          echo "Verified entitlements OK!"
           ls -lh packages/
 
       - name: Package TrollStore .tipa
@@ -109,7 +109,6 @@ jobs:
           cd build_src
           VERSION=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           APP_DIR=$(find .theos -type d -name "SysLocSim.app" | head -n 1)
-          echo "Found app bundle: $APP_DIR (v$VERSION)"
           ldid -Sentitlements.plist -Icom.research.syslocsim "$APP_DIR/SysLocSim"
           ldid -e "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
           rm -rf build_tipa
@@ -120,24 +119,21 @@ jobs:
 
       - name: Generate Sileo Rootless APT Repo & Download Page
         run: |
+          mkdir -p site/debs
+          cp -f build_src/packages/*.deb site/debs/
+          cp -f build_src/packages/*.tipa site/ 2>/dev/null || true
+
           ICON_SRC="build_src/Resources/AppIcon1024x1024.png"
           if [ ! -f "$ICON_SRC" ] && [ -f "AppIcon1024x1024.png" ]; then
             ICON_SRC="AppIcon1024x1024.png"
           fi
-          if [ -f "scripts/build_repo.py" ] && [ -f "web/index.html" ]; then
-            python3 scripts/build_repo.py \
-              --deb-dir build_src/packages \
-              --control build_src/control \
-              --icon "$ICON_SRC" \
-              --template web/index.html \
-              --out site
-          else
-            mkdir -p site/debs
-            cp -f build_src/packages/*.deb site/debs/
-            cp -f build_src/packages/*.tipa site/ 2>/dev/null || true
-            cp -f "$ICON_SRC" site/CydiaIcon.png 2>/dev/null || true
-            (cd site && dpkg-scanpackages -m debs > Packages && gzip -c -9 Packages > Packages.gz && bzip2 -c -9 Packages > Packages.bz2)
-            cat > site/Release << 'REL_EOF'
+          if [ -f "$ICON_SRC" ]; then
+            cp -f "$ICON_SRC" site/CydiaIcon.png
+          fi
+
+          (cd site && dpkg-scanpackages -m debs > Packages && gzip -c -9 Packages > Packages.gz && bzip2 -c -9 Packages > Packages.bz2)
+
+          cat > site/Release << 'REL_EOF'
           Origin: Mas Repo
           Label: Mas Repo
           Suite: stable
@@ -147,11 +143,43 @@ jobs:
           Components: main
           Description: Mas Rootless Official Repo
           REL_EOF
-          fi
-          if [ -f "$ICON_SRC" ] && [ ! -f "site/CydiaIcon.png" ]; then
-            cp -f "$ICON_SRC" site/CydiaIcon.png
-          fi
-          ls -lh site/
+
+          VERSION=$(grep -E '^Version:' build_src/control | awk '{print $2}' | tr -d '\r')
+          DEB_NAME=$(basename "$(ls -t site/debs/*.deb | head -n 1)")
+          TIPA_NAME=$(basename "$(ls -t site/*.tipa | head -n 1)")
+          DEB_KB=$(( $(stat -f%z "site/debs/${DEB_NAME}") / 1024 ))
+          REPO_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+
+          cat > site/index.html << HTML_EOF
+          <!DOCTYPE html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Mas v${VERSION}</title>
+            <style>
+              body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#0f172a; color:#f8fafc; font-family:-apple-system,BlinkMacSystemFont,sans-serif; padding:20px; box-sizing:border-box; }
+              .card { width:100%; max-width:380px; background:rgba(30,41,59,0.85); border:1px solid rgba(255,255,255,0.12); border-radius:28px; padding:28px 22px; text-align:center; }
+              .icon { width:84px; height:84px; border-radius:20px; margin-bottom:14px; }
+              h1 { margin:0 0 6px; font-size:26px; }
+              p { margin:0 0 22px; color:#94a3b8; font-size:13px; }
+              a.btn { display:block; padding:14px; border-radius:16px; text-decoration:none; color:#fff; font-weight:600; margin-bottom:12px; background:rgba(255,255,255,0.12); }
+              a.btn.primary { background:linear-gradient(135deg,#3b82f6,#8b5cf6); }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <img class="icon" src="./CydiaIcon.png" alt="Mas">
+              <h1>Mas v${VERSION}</h1>
+              <p>iOS Rootless 越狱 &amp; TrollStore 云端直装 · ${DEB_KB} KB</p>
+              <a class="btn primary" href="sileo://source/${REPO_URL}">一键添加到 Sileo 源</a>
+              <a class="btn" href="./${TIPA_NAME}">下载巨魔 .tipa</a>
+              <a class="btn" href="./debs/${DEB_NAME}">直接下载 Rootless .deb</a>
+            </div>
+          </body>
+          </html>
+          HTML_EOF
+          ls -lh site/ site/debs/
 
       - name: Upload build artifacts (.deb + .tipa)
         uses: actions/upload-artifact@v4
