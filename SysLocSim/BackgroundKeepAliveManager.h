@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)retainKeepAliveForReason:(NSString *)reason;
 - (void)releaseKeepAliveForReason:(NSString *)reason;
+- (void)ensureKeepAliveActive;
 - (void)stopAll;
 
 @end

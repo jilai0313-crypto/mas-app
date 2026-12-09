@@ -1,6 +1,11 @@
 #!/bin/sh
 set -e
 APP_PATH="/var/jb/Applications/SysLocSim.app"
+if [ -x "/var/jb/usr/bin/killall" ]; then
+    /var/jb/usr/bin/killall -9 SysLocSim >/dev/null 2>&1 || true
+elif command -v killall >/dev/null 2>&1; then
+    killall -9 SysLocSim >/dev/null 2>&1 || true
+fi
 if [ -x "/var/jb/usr/bin/uicache" ]; then
     /var/jb/usr/bin/uicache -p "$APP_PATH" || true
 elif command -v uicache >/dev/null 2>&1; then
