@@ -69,36 +69,6 @@ static const double kMaxZoom = 18.5;
 @property (nonatomic, assign) CGSize lastRenderedSize;
 @property (nonatomic, assign) BOOL hasReportedNetworkError;
 @property (nonatomic, assign) BOOL isRunnerHaloPulsing;
-- (void)setAutoDarkMapEnabled:(BOOL)autoDarkMapEnabled {
-    _autoDarkMapEnabled = autoDarkMapEnabled;
-    if (autoDarkMapEnabled) {
-        [self syncMapStyleWithCurrentTraitCollection];
-    }
-}
-
-- (void)syncMapStyleWithCurrentTraitCollection {
-    if (!self.autoDarkMapEnabled) return;
-    if (self.mapStyle == FastTileMapStyleGaodeSatellite) return;
-    if (@available(iOS 13.0, *)) {
-        BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-        if (isDark && self.mapStyle != FastTileMapStyleTencentDark) {
-            self.preferredLightStyle = self.mapStyle;
-            self.mapStyle = FastTileMapStyleTencentDark;
-        } else if (!isDark && self.mapStyle == FastTileMapStyleTencentDark) {
-            self.mapStyle = (self.preferredLightStyle != FastTileMapStyleTencentDark) ? self.preferredLightStyle : FastTileMapStyleGaodeHD;
-        }
-    }
-}
-
-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
-    [super traitCollectionDidChange:previousTraitCollection];
-    if (@available(iOS 13.0, *)) {
-        if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
-            [self syncMapStyleWithCurrentTraitCollection];
-        }
-    }
-}
-
 @end
 
 @implementation FastTileMapView
