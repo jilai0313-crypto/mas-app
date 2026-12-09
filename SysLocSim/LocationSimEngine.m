@@ -132,18 +132,13 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
     self.lastTeleportDate = [NSDate date];
     self.lastTeleportCoordinate = wgs84Coord;
 
-    __block BOOL ok = NO;
-    __block NSError *localErr = nil;
-    dispatch_sync(self.simQueue, ^{
-        ok = [self pushOnQueueWithWGS84:wgs84Coord
-                               altitude:altitude
-                               accuracy:clampedAcc
-                                 course:-1.0
-                                  speed:0.0
-                           forceRestart:YES
-                                  error:&localErr];
-    });
-    if (error) *error = localErr;
+    BOOL ok = [self pushSafeWithWGS84:wgs84Coord
+                             altitude:altitude
+                             accuracy:clampedAcc
+                               course:-1.0
+                                speed:0.0
+                         forceRestart:YES
+                                error:error];
     if (ok) {
         [self persistActiveState];
         [[BackgroundKeepAliveManager sharedManager] retainKeepAliveForReason:@"SinglePoint"];
@@ -187,25 +182,20 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
     [self stopKeepAliveTimer];
     double clampedAcc = (accuracy >= 3.0 && accuracy <= 50.0) ? accuracy : 6.5;
 
-    __block BOOL ok = NO;
-    __block NSError *localErr = nil;
-    dispatch_sync(self.simQueue, ^{
-        BOOL shouldRestart = !self.isSimulating;
-        if (!shouldRestart && CLLocationCoordinate2DIsValid(self.activeWGS84Coordinate)) {
-            CLLocationDistance jump = [LocationSimEngine distanceFromCoordinate:self.activeWGS84Coordinate toCoordinate:wgs84Coord];
-            if (jump > 80.0) {
-                shouldRestart = YES;
-            }
+    BOOL shouldRestart = !self.isSimulating;
+    if (!shouldRestart && CLLocationCoordinate2DIsValid(self.activeWGS84Coordinate)) {
+        CLLocationDistance jump = [LocationSimEngine distanceFromCoordinate:self.activeWGS84Coordinate toCoordinate:wgs84Coord];
+        if (jump > 80.0) {
+            shouldRestart = YES;
         }
-        ok = [self pushOnQueueWithWGS84:wgs84Coord
-                               altitude:altitude
-                               accuracy:clampedAcc
-                                 course:course
-                                  speed:speed
-                           forceRestart:shouldRestart
-                                  error:&localErr];
-    });
-    if (error) *error = localErr;
+    }
+    BOOL ok = [self pushSafeWithWGS84:wgs84Coord
+                             altitude:altitude
+                             accuracy:clampedAcc
+                               course:course
+                                speed:speed
+                         forceRestart:shouldRestart
+                                error:error];
     return ok;
 }
 
@@ -229,18 +219,13 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
     double dLon = eastMeters / (111320.0 * cosLat);
     CLLocationCoordinate2D next = CLLocationCoordinate2DMake(base.latitude + dLat, base.longitude + dLon);
 
-    __block BOOL ok = NO;
-    __block NSError *localErr = nil;
-    dispatch_sync(self.simQueue, ^{
-        ok = [self pushOnQueueWithWGS84:next
-                               altitude:self.activeAltitude
-                               accuracy:self.activeAccuracy
-                                 course:course
-                                  speed:speed
-                           forceRestart:!self.isSimulating
-                                  error:&localErr];
-    });
-    if (error) *error = localErr;
+    BOOL ok = [self pushSafeWithWGS84:next
+                             altitude:self.activeAltitude
+                             accuracy:self.activeAccuracy
+                               course:course
+                                speed:speed
+                         forceRestart:!self.isSimulating
+                                error:error];
     if (ok) {
         [self persistActiveState];
         [[BackgroundKeepAliveManager sharedManager] retainKeepAliveForReason:@"SinglePoint"];
@@ -248,6 +233,25 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
             [self startKeepAliveTimer];
         }
     }
+    return ok;
+}
+
+- (BOOL)pushSafeWithWGS84:(CLLocationCoordinate2D)wgs84Coord
+                 altitude:(CLLocationDistance)altitude
+                 accuracy:(CLLocationAccuracy)accuracy
+                   course:(CLLocationDirection)course
+                    speed:(CLLocationSpeed)speed
+             forceRestart:(BOOL)forceRestart
+                    error:(NSError * _Nullable * _Nullable)error {
+    if ([NSThread isMainThread]) {
+        return [self pushOnQueueWithWGS84:wgs84Coord altitude:altitude accuracy:accuracy course:course speed:speed forceRestart:forceRestart error:error];
+    }
+    __block BOOL ok = NO;
+    __block NSError *localErr = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        ok = [self pushOnQueueWithWGS84:wgs84Coord altitude:altitude accuracy:accuracy course:course speed:speed forceRestart:forceRestart error:&localErr];
+    });
+    if (error) *error = localErr;
     return ok;
 }
 
@@ -337,7 +341,7 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
 
 - (void)startKeepAliveTimer {
     [self stopKeepAliveTimer];
-    self.keepAliveTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.simQueue);
+    self.keepAliveTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(self.keepAliveTimer,
                               dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                               (uint64_t)(1.2 * NSEC_PER_SEC),
@@ -400,7 +404,7 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
 
     __block BOOL ok = NO;
     __block NSError *localErr = nil;
-    dispatch_sync(self.simQueue, ^{
+    dispatch_block_t stopBlk = ^{
         if (!self.simManager) {
             Class simClass = NSClassFromString(@"CLSimulationManager");
             if (simClass) {
@@ -427,7 +431,12 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
         self.activeWGS84Coordinate = kCLLocationCoordinate2DInvalid;
         self.activeLocationName = nil;
         ok = YES;
-    });
+    };
+    if ([NSThread isMainThread]) {
+        stopBlk();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), stopBlk);
+    }
     if (error) *error = localErr;
     [self persistActiveState];
     return ok;

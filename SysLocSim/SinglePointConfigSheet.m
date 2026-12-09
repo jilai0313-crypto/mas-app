@@ -3,6 +3,8 @@
 #import "SimStorageManager.h"
 
 @interface SinglePointConfigSheetViewController ()
+@property (nonatomic, strong) UIView *backdropView;
+@property (nonatomic, strong) UIView *sheetCard;
 @property (nonatomic, strong) UISlider *altSlider;
 @property (nonatomic, strong) UILabel *altValLabel;
 @property (nonatomic, strong) UISlider *accSlider;
@@ -13,55 +15,76 @@
 
 @implementation SinglePointConfigSheetViewController
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        self.modalPresentationStyle = UIModalPresentationOverFullScreen;
+        self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    }
+    return self;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [GeminiTheme sheetCanvasColor];
+    self.view.backgroundColor = [UIColor clearColor];
 
     SimStorageManager *store = [SimStorageManager sharedManager];
+
+    self.backdropView = [[UIView alloc] initWithFrame:self.view.bounds];
+    self.backdropView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.backdropView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+    self.backdropView.alpha = 0.0;
+    [self.view addSubview:self.backdropView];
+
+    UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeTapped)];
+    [self.backdropView addGestureRecognizer:bgTap];
+
+    self.sheetCard = [[UIView alloc] init];
+    self.sheetCard.translatesAutoresizingMaskIntoConstraints = NO;
+    self.sheetCard.backgroundColor = [GeminiTheme sheetCanvasColor];
+    self.sheetCard.layer.cornerRadius = 26.0;
+    self.sheetCard.layer.cornerCurve = kCACornerCurveContinuous;
+    self.sheetCard.clipsToBounds = YES;
+    [self.view addSubview:self.sheetCard];
 
     UIView *handle = [[UIView alloc] init];
     handle.translatesAutoresizingMaskIntoConstraints = NO;
     handle.backgroundColor = [[GeminiTheme textSecondaryColor] colorWithAlphaComponent:0.28];
     handle.layer.cornerRadius = 2.5;
-    [self.view addSubview:handle];
+    [self.sheetCard addSubview:handle];
 
     UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
     titleLbl.text = @"单点高级参数与预设";
-    titleLbl.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold];
+    titleLbl.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
     titleLbl.textColor = [GeminiTheme textPrimaryColor];
-    [self.view addSubview:titleLbl];
+    [self.sheetCard addSubview:titleLbl];
 
     GeminiCircleIconButton *closeBtn = [[GeminiCircleIconButton alloc] initWithSymbolName:@"xmark" pointSize:13.0];
     [closeBtn addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:closeBtn];
+    [self.sheetCard addSubview:closeBtn];
 
-    // 快捷场景预设行
     UILabel *presetTitle = [[UILabel alloc] init];
     presetTitle.translatesAutoresizingMaskIntoConstraints = NO;
     presetTitle.text = @"一键场景预设";
-    presetTitle.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    presetTitle.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     presetTitle.textColor = [GeminiTheme textSecondaryColor];
-    [self.view addSubview:presetTitle];
+    [self.sheetCard addSubview:presetTitle];
 
     UIStackView *presetRow = [[UIStackView alloc] init];
     presetRow.translatesAutoresizingMaskIntoConstraints = NO;
     presetRow.axis = UILayoutConstraintAxisHorizontal;
     presetRow.spacing = 8.0;
     presetRow.distribution = UIStackViewDistributionFillEqually;
-    [self.view addSubview:presetRow];
+    [self.sheetCard addSubview:presetRow];
 
     NSArray *presetNames = @[@"公司打卡", @"户外漫步", @"高楼层", @"绝对静止"];
     for (NSInteger i = 0; i < presetNames.count; i++) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         b.tag = i;
         b.backgroundColor = [GeminiTheme cardSurfaceColor];
-        b.layer.cornerRadius = 15.0;
+        b.layer.cornerRadius = 14.0;
         b.layer.cornerCurve = kCACornerCurveContinuous;
-        b.layer.shadowColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.18 alpha:1.0].CGColor;
-        b.layer.shadowOpacity = 0.05;
-        b.layer.shadowRadius = 6.0;
-        b.layer.shadowOffset = CGSizeMake(0, 2);
         [b setTitle:presetNames[i] forState:UIControlStateNormal];
         [b setTitleColor:[GeminiTheme accentIndigo] forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
@@ -70,22 +93,17 @@
         [presetRow addArrangedSubview:b];
     }
 
-    // 主白卡
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.backgroundColor = [GeminiTheme cardSurfaceColor];
-    card.layer.cornerRadius = 22.0;
+    card.layer.cornerRadius = 20.0;
     card.layer.cornerCurve = kCACornerCurveContinuous;
-    card.layer.shadowColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.18 alpha:1.0].CGColor;
-    card.layer.shadowOpacity = 0.06;
-    card.layer.shadowRadius = 12.0;
-    card.layer.shadowOffset = CGSizeMake(0, 4);
-    [self.view addSubview:card];
+    [self.sheetCard addSubview:card];
 
     UILabel *jitterTitle = [[UILabel alloc] init];
     jitterTitle.translatesAutoresizingMaskIntoConstraints = NO;
     jitterTitle.text = @"坐标保鲜与漂移模式";
-    jitterTitle.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    jitterTitle.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     jitterTitle.textColor = [GeminiTheme textPrimaryColor];
     [card addSubview:jitterTitle];
 
@@ -97,13 +115,13 @@
     UILabel *altTitle = [[UILabel alloc] init];
     altTitle.translatesAutoresizingMaskIntoConstraints = NO;
     altTitle.text = @"模拟海拔高度";
-    altTitle.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    altTitle.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     altTitle.textColor = [GeminiTheme textPrimaryColor];
     [card addSubview:altTitle];
 
     self.altValLabel = [[UILabel alloc] init];
     self.altValLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.altValLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.5 weight:UIFontWeightBold];
+    self.altValLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightBold];
     self.altValLabel.textColor = [GeminiTheme accentIndigo];
     [card addSubview:self.altValLabel];
 
@@ -119,13 +137,13 @@
     UILabel *accTitle = [[UILabel alloc] init];
     accTitle.translatesAutoresizingMaskIntoConstraints = NO;
     accTitle.text = @"水平定位精度 (越小越精准)";
-    accTitle.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    accTitle.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     accTitle.textColor = [GeminiTheme textPrimaryColor];
     [card addSubview:accTitle];
 
     self.accValLabel = [[UILabel alloc] init];
     self.accValLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.accValLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.5 weight:UIFontWeightBold];
+    self.accValLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightBold];
     self.accValLabel.textColor = [GeminiTheme accentIndigo];
     [card addSubview:self.accValLabel];
 
@@ -141,7 +159,7 @@
     UILabel *darkTitle = [[UILabel alloc] init];
     darkTitle.translatesAutoresizingMaskIntoConstraints = NO;
     darkTitle.text = @"底图随系统深浅色自动切换";
-    darkTitle.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    darkTitle.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     darkTitle.textColor = [GeminiTheme textPrimaryColor];
     [card addSubview:darkTitle];
 
@@ -161,76 +179,103 @@
     saveBtn.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
     [saveBtn addTarget:self action:@selector(saveTapped) forControlEvents:UIControlEventTouchUpInside];
     [saveBtn gemini_enableSpringTapFeedback];
-    [self.view addSubview:saveBtn];
+    [self.sheetCard addSubview:saveBtn];
 
     [self slidersChanged];
 
     [NSLayoutConstraint activateConstraints:@[
-        [handle.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:10.0],
-        [handle.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.sheetCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:10.0],
+        [self.sheetCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10.0],
+        [self.sheetCard.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-10.0],
+
+        [handle.topAnchor constraintEqualToAnchor:self.sheetCard.topAnchor constant:10.0],
+        [handle.centerXAnchor constraintEqualToAnchor:self.sheetCard.centerXAnchor],
         [handle.widthAnchor constraintEqualToConstant:40.0],
         [handle.heightAnchor constraintEqualToConstant:5.0],
 
-        [titleLbl.topAnchor constraintEqualToAnchor:handle.bottomAnchor constant:14.0],
-        [titleLbl.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
+        [titleLbl.topAnchor constraintEqualToAnchor:handle.bottomAnchor constant:12.0],
+        [titleLbl.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:18.0],
 
         [closeBtn.centerYAnchor constraintEqualToAnchor:titleLbl.centerYAnchor],
-        [closeBtn.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
-        [closeBtn.widthAnchor constraintEqualToConstant:36.0],
-        [closeBtn.heightAnchor constraintEqualToConstant:36.0],
+        [closeBtn.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor constant:-16.0],
+        [closeBtn.widthAnchor constraintEqualToConstant:34.0],
+        [closeBtn.heightAnchor constraintEqualToConstant:34.0],
 
-        [presetTitle.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:14.0],
-        [presetTitle.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
+        [presetTitle.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:12.0],
+        [presetTitle.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:18.0],
 
-        [presetRow.topAnchor constraintEqualToAnchor:presetTitle.bottomAnchor constant:8.0],
-        [presetRow.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
-        [presetRow.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
+        [presetRow.topAnchor constraintEqualToAnchor:presetTitle.bottomAnchor constant:7.0],
+        [presetRow.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:14.0],
+        [presetRow.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor constant:-14.0],
         [presetRow.heightAnchor constraintEqualToConstant:36.0],
 
-        [card.topAnchor constraintEqualToAnchor:presetRow.bottomAnchor constant:14.0],
-        [card.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
-        [card.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
+        [card.topAnchor constraintEqualToAnchor:presetRow.bottomAnchor constant:12.0],
+        [card.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:14.0],
+        [card.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor constant:-14.0],
 
-        [jitterTitle.topAnchor constraintEqualToAnchor:card.topAnchor constant:16.0],
-        [jitterTitle.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [jitterTitle.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
+        [jitterTitle.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
 
         [self.jitterPill.topAnchor constraintEqualToAnchor:jitterTitle.bottomAnchor constant:8.0],
-        [self.jitterPill.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
-        [self.jitterPill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
-        [self.jitterPill.heightAnchor constraintEqualToConstant:36.0],
+        [self.jitterPill.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
+        [self.jitterPill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
+        [self.jitterPill.heightAnchor constraintEqualToConstant:34.0],
 
-        [altTitle.topAnchor constraintEqualToAnchor:self.jitterPill.bottomAnchor constant:16.0],
+        [altTitle.topAnchor constraintEqualToAnchor:self.jitterPill.bottomAnchor constant:14.0],
         [altTitle.leadingAnchor constraintEqualToAnchor:jitterTitle.leadingAnchor],
 
         [self.altValLabel.centerYAnchor constraintEqualToAnchor:altTitle.centerYAnchor],
-        [self.altValLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [self.altValLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
 
-        [self.altSlider.topAnchor constraintEqualToAnchor:altTitle.bottomAnchor constant:6.0],
+        [self.altSlider.topAnchor constraintEqualToAnchor:altTitle.bottomAnchor constant:4.0],
         [self.altSlider.leadingAnchor constraintEqualToAnchor:jitterTitle.leadingAnchor],
-        [self.altSlider.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [self.altSlider.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
 
-        [accTitle.topAnchor constraintEqualToAnchor:self.altSlider.bottomAnchor constant:14.0],
+        [accTitle.topAnchor constraintEqualToAnchor:self.altSlider.bottomAnchor constant:12.0],
         [accTitle.leadingAnchor constraintEqualToAnchor:jitterTitle.leadingAnchor],
 
         [self.accValLabel.centerYAnchor constraintEqualToAnchor:accTitle.centerYAnchor],
-        [self.accValLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [self.accValLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
 
-        [self.accSlider.topAnchor constraintEqualToAnchor:accTitle.bottomAnchor constant:6.0],
+        [self.accSlider.topAnchor constraintEqualToAnchor:accTitle.bottomAnchor constant:4.0],
         [self.accSlider.leadingAnchor constraintEqualToAnchor:jitterTitle.leadingAnchor],
-        [self.accSlider.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [self.accSlider.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
 
-        [darkTitle.topAnchor constraintEqualToAnchor:self.accSlider.bottomAnchor constant:16.0],
+        [darkTitle.topAnchor constraintEqualToAnchor:self.accSlider.bottomAnchor constant:14.0],
         [darkTitle.leadingAnchor constraintEqualToAnchor:jitterTitle.leadingAnchor],
-        [darkTitle.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18.0],
+        [darkTitle.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16.0],
 
         [self.autoDarkSwitch.centerYAnchor constraintEqualToAnchor:darkTitle.centerYAnchor],
-        [self.autoDarkSwitch.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [self.autoDarkSwitch.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
 
-        [saveBtn.topAnchor constraintEqualToAnchor:card.bottomAnchor constant:16.0],
-        [saveBtn.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
-        [saveBtn.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
-        [saveBtn.heightAnchor constraintEqualToConstant:46.0]
+        [saveBtn.topAnchor constraintEqualToAnchor:card.bottomAnchor constant:14.0],
+        [saveBtn.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:14.0],
+        [saveBtn.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor constant:-14.0],
+        [saveBtn.heightAnchor constraintEqualToConstant:44.0],
+        [saveBtn.bottomAnchor constraintEqualToAnchor:self.sheetCard.bottomAnchor constant:-16.0]
     ]];
+
+    self.sheetCard.transform = CGAffineTransformMakeTranslation(0, 60.0);
+    self.sheetCard.alpha = 0.0;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [UIView animateWithDuration:0.26 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.4 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self.backdropView.alpha = 1.0;
+        self.sheetCard.alpha = 1.0;
+        self.sheetCard.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)dismissWithCompletion:(void (^ _Nullable)(void))completion {
+    [UIView animateWithDuration:0.18 animations:^{
+        self.backdropView.alpha = 0.0;
+        self.sheetCard.alpha = 0.0;
+        self.sheetCard.transform = CGAffineTransformMakeTranslation(0, 40.0);
+    } completion:^(BOOL finished) {
+        [self dismissViewControllerAnimated:NO completion:completion];
+    }];
 }
 
 - (void)slidersChanged {
@@ -240,22 +285,22 @@
 
 - (void)presetTapped:(UIButton *)sender {
     switch (sender.tag) {
-        case 0: // 公司打卡
+        case 0:
             [self.jitterPill setSelectedSegmentIndex:LocationJitterModeMicroDrift animated:YES];
             self.altSlider.value = 18.0f;
             self.accSlider.value = 5.0f;
             break;
-        case 1: // 户外漫步
+        case 1:
             [self.jitterPill setSelectedSegmentIndex:LocationJitterModeWalkingWander animated:YES];
             self.altSlider.value = 12.0f;
             self.accSlider.value = 6.5f;
             break;
-        case 2: // 高楼层
+        case 2:
             [self.jitterPill setSelectedSegmentIndex:LocationJitterModeMicroDrift animated:YES];
             self.altSlider.value = 120.0f;
             self.accSlider.value = 9.0f;
             break;
-        case 3: // 绝对静止
+        case 3:
             [self.jitterPill setSelectedSegmentIndex:LocationJitterModeStationary animated:YES];
             self.altSlider.value = 15.0f;
             self.accSlider.value = 4.0f;
@@ -267,7 +312,7 @@
 }
 
 - (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self dismissWithCompletion:nil];
 }
 
 - (void)saveTapped {
@@ -282,10 +327,9 @@
     store.singlePointJitterMode = jitter;
     store.autoDarkMapEnabled = autoDark;
 
-    [self dismissViewControllerAnimated:YES completion:^{
-        if (self.onSettingsChanged) {
-            self.onSettingsChanged(alt, acc, jitter, autoDark);
-        }
+    void (^cb)(double, double, LocationJitterMode, BOOL) = self.onSettingsChanged;
+    [self dismissWithCompletion:^{
+        if (cb) cb(alt, acc, jitter, autoDark);
     }];
 }
 

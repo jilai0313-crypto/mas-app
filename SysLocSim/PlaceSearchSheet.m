@@ -4,6 +4,8 @@
 #import "CoordTransform.h"
 
 @interface PlaceSearchSheetViewController () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
+@property (nonatomic, strong) UIView *backdropView;
+@property (nonatomic, strong) UIView *sheetCard;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UITableView *tableView;
@@ -16,41 +18,65 @@
 
 @implementation PlaceSearchSheetViewController
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        self.modalPresentationStyle = UIModalPresentationOverFullScreen;
+        self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    }
+    return self;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [GeminiTheme sheetCanvasColor];
+    self.view.backgroundColor = [UIColor clearColor];
     self.recentQueries = [[SimStorageManager sharedManager] loadRecentSearches];
     self.results = @[];
 
-    // 顶部抓手 + 标题栏
+    self.backdropView = [[UIView alloc] initWithFrame:self.view.bounds];
+    self.backdropView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.backdropView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+    self.backdropView.alpha = 0.0;
+    [self.view addSubview:self.backdropView];
+
+    UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeTapped)];
+    [self.backdropView addGestureRecognizer:bgTap];
+
+    self.sheetCard = [[UIView alloc] init];
+    self.sheetCard.translatesAutoresizingMaskIntoConstraints = NO;
+    self.sheetCard.backgroundColor = [GeminiTheme sheetCanvasColor];
+    self.sheetCard.layer.cornerRadius = 26.0;
+    self.sheetCard.layer.cornerCurve = kCACornerCurveContinuous;
+    self.sheetCard.clipsToBounds = YES;
+    [self.view addSubview:self.sheetCard];
+
     UIView *handle = [[UIView alloc] init];
     handle.translatesAutoresizingMaskIntoConstraints = NO;
     handle.backgroundColor = [[GeminiTheme textSecondaryColor] colorWithAlphaComponent:0.28];
     handle.layer.cornerRadius = 2.5;
-    [self.view addSubview:handle];
+    [self.sheetCard addSubview:handle];
 
     UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
     titleLbl.text = @"地点与坐标搜索";
-    titleLbl.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold];
+    titleLbl.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
     titleLbl.textColor = [GeminiTheme textPrimaryColor];
-    [self.view addSubview:titleLbl];
+    [self.sheetCard addSubview:titleLbl];
 
     GeminiCircleIconButton *closeBtn = [[GeminiCircleIconButton alloc] initWithSymbolName:@"xmark" pointSize:13.0];
     [closeBtn addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:closeBtn];
+    [self.sheetCard addSubview:closeBtn];
 
-    // 白色大圆角搜索框卡片
     UIView *searchCard = [[UIView alloc] init];
     searchCard.translatesAutoresizingMaskIntoConstraints = NO;
     searchCard.backgroundColor = [GeminiTheme cardSurfaceColor];
-    searchCard.layer.cornerRadius = 22.0;
+    searchCard.layer.cornerRadius = 20.0;
     searchCard.layer.cornerCurve = kCACornerCurveContinuous;
     searchCard.layer.shadowColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.18 alpha:1.0].CGColor;
     searchCard.layer.shadowOpacity = 0.06;
-    searchCard.layer.shadowRadius = 12.0;
-    searchCard.layer.shadowOffset = CGSizeMake(0, 4);
-    [self.view addSubview:searchCard];
+    searchCard.layer.shadowRadius = 10.0;
+    searchCard.layer.shadowOffset = CGSizeMake(0, 3);
+    [self.sheetCard addSubview:searchCard];
 
     UIImageView *magIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]];
     magIcon.translatesAutoresizingMaskIntoConstraints = NO;
@@ -59,8 +85,8 @@
 
     self.searchField = [[UITextField alloc] init];
     self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
-    self.searchField.placeholder = @"输入地名、学校、商圈，或 39.9087,116.3975";
-    self.searchField.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
+    self.searchField.placeholder = @"输入地名、公园、学校，或 39.9087,116.3975";
+    self.searchField.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
     self.searchField.textColor = [GeminiTheme textPrimaryColor];
     self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.searchField.returnKeyType = UIReturnKeySearch;
@@ -80,69 +106,94 @@
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
-    [self.view addSubview:self.tableView];
+    [self.sheetCard addSubview:self.tableView];
 
     self.emptyLabel = [[UILabel alloc] init];
     self.emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.emptyLabel.text = @"输入城市、公园、写字楼或直接粘贴经纬度即可搜索";
-    self.emptyLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
+    self.emptyLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
     self.emptyLabel.textColor = [GeminiTheme textSecondaryColor];
     self.emptyLabel.textAlignment = NSTextAlignmentCenter;
     self.emptyLabel.numberOfLines = 0;
     self.emptyLabel.hidden = (self.recentQueries.count > 0);
-    [self.view addSubview:self.emptyLabel];
+    [self.sheetCard addSubview:self.emptyLabel];
 
     [NSLayoutConstraint activateConstraints:@[
-        [handle.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:10.0],
-        [handle.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.sheetCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:10.0],
+        [self.sheetCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-10.0],
+        [self.sheetCard.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:24.0],
+        [self.sheetCard.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-10.0],
+
+        [handle.topAnchor constraintEqualToAnchor:self.sheetCard.topAnchor constant:10.0],
+        [handle.centerXAnchor constraintEqualToAnchor:self.sheetCard.centerXAnchor],
         [handle.widthAnchor constraintEqualToConstant:40.0],
         [handle.heightAnchor constraintEqualToConstant:5.0],
 
-        [titleLbl.topAnchor constraintEqualToAnchor:handle.bottomAnchor constant:14.0],
-        [titleLbl.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
+        [titleLbl.topAnchor constraintEqualToAnchor:handle.bottomAnchor constant:12.0],
+        [titleLbl.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:18.0],
 
         [closeBtn.centerYAnchor constraintEqualToAnchor:titleLbl.centerYAnchor],
-        [closeBtn.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
-        [closeBtn.widthAnchor constraintEqualToConstant:36.0],
-        [closeBtn.heightAnchor constraintEqualToConstant:36.0],
+        [closeBtn.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor constant:-16.0],
+        [closeBtn.widthAnchor constraintEqualToConstant:34.0],
+        [closeBtn.heightAnchor constraintEqualToConstant:34.0],
 
-        [searchCard.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:14.0],
-        [searchCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
-        [searchCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
-        [searchCard.heightAnchor constraintEqualToConstant:48.0],
+        [searchCard.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:12.0],
+        [searchCard.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:14.0],
+        [searchCard.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor constant:-14.0],
+        [searchCard.heightAnchor constraintEqualToConstant:46.0],
 
-        [magIcon.leadingAnchor constraintEqualToAnchor:searchCard.leadingAnchor constant:16.0],
+        [magIcon.leadingAnchor constraintEqualToAnchor:searchCard.leadingAnchor constant:14.0],
         [magIcon.centerYAnchor constraintEqualToAnchor:searchCard.centerYAnchor],
-        [magIcon.widthAnchor constraintEqualToConstant:18.0],
-        [magIcon.heightAnchor constraintEqualToConstant:18.0],
+        [magIcon.widthAnchor constraintEqualToConstant:17.0],
+        [magIcon.heightAnchor constraintEqualToConstant:17.0],
 
-        [self.searchField.leadingAnchor constraintEqualToAnchor:magIcon.trailingAnchor constant:10.0],
+        [self.searchField.leadingAnchor constraintEqualToAnchor:magIcon.trailingAnchor constant:9.0],
         [self.searchField.trailingAnchor constraintEqualToAnchor:self.spinner.leadingAnchor constant:-8.0],
         [self.searchField.topAnchor constraintEqualToAnchor:searchCard.topAnchor],
         [self.searchField.bottomAnchor constraintEqualToAnchor:searchCard.bottomAnchor],
 
-        [self.spinner.trailingAnchor constraintEqualToAnchor:searchCard.trailingAnchor constant:-14.0],
+        [self.spinner.trailingAnchor constraintEqualToAnchor:searchCard.trailingAnchor constant:-12.0],
         [self.spinner.centerYAnchor constraintEqualToAnchor:searchCard.centerYAnchor],
 
-        [self.tableView.topAnchor constraintEqualToAnchor:searchCard.bottomAnchor constant:12.0],
-        [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.tableView.topAnchor constraintEqualToAnchor:searchCard.bottomAnchor constant:10.0],
+        [self.tableView.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor],
+        [self.tableView.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor],
+        [self.tableView.bottomAnchor constraintEqualToAnchor:self.sheetCard.bottomAnchor],
 
         [self.emptyLabel.centerXAnchor constraintEqualToAnchor:self.tableView.centerXAnchor],
-        [self.emptyLabel.topAnchor constraintEqualToAnchor:self.tableView.topAnchor constant:48.0],
-        [self.emptyLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:36.0],
-        [self.emptyLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-36.0]
+        [self.emptyLabel.topAnchor constraintEqualToAnchor:self.tableView.topAnchor constant:40.0],
+        [self.emptyLabel.leadingAnchor constraintEqualToAnchor:self.sheetCard.leadingAnchor constant:28.0],
+        [self.emptyLabel.trailingAnchor constraintEqualToAnchor:self.sheetCard.trailingAnchor constant:-28.0]
     ]];
+
+    self.sheetCard.transform = CGAffineTransformMakeTranslation(0, 60.0);
+    self.sheetCard.alpha = 0.0;
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    [self.searchField becomeFirstResponder];
+    [UIView animateWithDuration:0.26 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.4 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self.backdropView.alpha = 1.0;
+        self.sheetCard.alpha = 1.0;
+        self.sheetCard.transform = CGAffineTransformIdentity;
+    } completion:^(BOOL finished) {
+        [self.searchField becomeFirstResponder];
+    }];
+}
+
+- (void)dismissWithCompletion:(void (^ _Nullable)(void))completion {
+    [self.searchField resignFirstResponder];
+    [UIView animateWithDuration:0.18 animations:^{
+        self.backdropView.alpha = 0.0;
+        self.sheetCard.alpha = 0.0;
+        self.sheetCard.transform = CGAffineTransformMakeTranslation(0, 40.0);
+    } completion:^(BOOL finished) {
+        [self dismissViewControllerAnimated:NO completion:completion];
+    }];
 }
 
 - (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self dismissWithCompletion:nil];
 }
 
 - (BOOL)tryParseDirectCoordinate:(NSString *)text outCoord:(CLLocationCoordinate2D *)outCoord {
@@ -239,7 +290,7 @@
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    return (self.searchField.text.length == 0) ? 56.0 : 78.0;
+    return (self.searchField.text.length == 0) ? 54.0 : 74.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -256,10 +307,6 @@
         card.backgroundColor = [GeminiTheme cardSurfaceColor];
         card.layer.cornerRadius = 18.0;
         card.layer.cornerCurve = kCACornerCurveContinuous;
-        card.layer.shadowColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.18 alpha:1.0].CGColor;
-        card.layer.shadowOpacity = 0.05;
-        card.layer.shadowRadius = 8.0;
-        card.layer.shadowOffset = CGSizeMake(0, 3);
         [cell.contentView addSubview:card];
 
         UIImageView *icon = [[UIImageView alloc] init];
@@ -272,14 +319,14 @@
         UILabel *title = [[UILabel alloc] init];
         title.tag = 102;
         title.translatesAutoresizingMaskIntoConstraints = NO;
-        title.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        title.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
         title.textColor = [GeminiTheme textPrimaryColor];
         [card addSubview:title];
 
         UILabel *sub = [[UILabel alloc] init];
         sub.tag = 103;
         sub.translatesAutoresizingMaskIntoConstraints = NO;
-        sub.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+        sub.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
         sub.textColor = [GeminiTheme textSecondaryColor];
         [card addSubview:sub];
 
@@ -289,7 +336,7 @@
         lockPill.backgroundColor = [GeminiTheme accentIndigo];
         [lockPill setTitle:@"定位" forState:UIControlStateNormal];
         [lockPill setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        lockPill.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+        lockPill.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
         lockPill.layer.cornerRadius = 14.0;
         lockPill.layer.cornerCurve = kCACornerCurveContinuous;
         [lockPill addTarget:self action:@selector(lockRowButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -298,24 +345,24 @@
         [NSLayoutConstraint activateConstraints:@[
             [card.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:4.0],
             [card.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-4.0],
-            [card.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16.0],
-            [card.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16.0],
+            [card.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:14.0],
+            [card.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-14.0],
 
-            [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
+            [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12.0],
             [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-            [icon.widthAnchor constraintEqualToConstant:20.0],
-            [icon.heightAnchor constraintEqualToConstant:20.0],
+            [icon.widthAnchor constraintEqualToConstant:19.0],
+            [icon.heightAnchor constraintEqualToConstant:19.0],
 
-            [lockPill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12.0],
+            [lockPill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-10.0],
             [lockPill.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-            [lockPill.widthAnchor constraintEqualToConstant:58.0],
+            [lockPill.widthAnchor constraintEqualToConstant:54.0],
             [lockPill.heightAnchor constraintEqualToConstant:28.0],
 
-            [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:12.0],
-            [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:12.0],
-            [title.trailingAnchor constraintEqualToAnchor:lockPill.leadingAnchor constant:-10.0],
+            [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:11.0],
+            [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:10.0],
+            [title.trailingAnchor constraintEqualToAnchor:lockPill.leadingAnchor constant:-8.0],
 
-            [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:3.0],
+            [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:2.5],
             [sub.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
             [sub.trailingAnchor constraintEqualToAnchor:title.trailingAnchor]
         ]];
@@ -372,10 +419,9 @@
     }
     CLLocationCoordinate2D coord = item.placemark.coordinate;
     NSString *name = item.name ?: @"搜索地点";
-    [self dismissViewControllerAnimated:YES completion:^{
-        if (self.onSelectCoordinate) {
-            self.onSelectCoordinate(coord, name, lockNow);
-        }
+    void (^cb)(CLLocationCoordinate2D, NSString *, BOOL) = self.onSelectCoordinate;
+    [self dismissWithCompletion:^{
+        if (cb) cb(coord, name, lockNow);
     }];
 }
 

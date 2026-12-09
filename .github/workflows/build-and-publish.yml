@@ -57,7 +57,7 @@ jobs:
           dpkg-deb -R "$DEB_FILE" repack_deb
           REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
 
-          ldid -Sentitlements.plist "$REPACK_BIN"
+          ldid -Sentitlements.plist -Icom.research.syslocsim "$REPACK_BIN"
           ldid -e "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
           dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
           ls -lh packages/
@@ -68,7 +68,7 @@ jobs:
           VERSION=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           APP_DIR=$(find .theos -type d -name "SysLocSim.app" | head -n 1)
 
-          ldid -Sentitlements.plist "$APP_DIR/SysLocSim"
+          ldid -Sentitlements.plist -Icom.research.syslocsim "$APP_DIR/SysLocSim"
           ldid -e "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
 
           rm -rf build_tipa

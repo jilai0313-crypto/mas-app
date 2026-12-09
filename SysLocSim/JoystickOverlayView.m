@@ -62,7 +62,7 @@
     self.stickBaseView = [[UIView alloc] init];
     self.stickBaseView.translatesAutoresizingMaskIntoConstraints = NO;
     self.stickBaseView.backgroundColor = [GeminiTheme innerSurfaceColor];
-    self.stickBaseView.layer.cornerRadius = 52.0;
+    self.stickBaseView.layer.cornerRadius = 43.0;
     self.stickBaseView.layer.borderWidth = 1.0;
     self.stickBaseView.layer.borderColor = [GeminiTheme borderHighlightColor].CGColor;
     [self addSubview:self.stickBaseView];
@@ -77,7 +77,7 @@
     self.stickKnobView = [[UIView alloc] init];
     self.stickKnobView.translatesAutoresizingMaskIntoConstraints = NO;
     self.stickKnobView.backgroundColor = [GeminiTheme accentIndigo];
-    self.stickKnobView.layer.cornerRadius = 21.0;
+    self.stickKnobView.layer.cornerRadius = 18.0;
     self.stickKnobView.layer.shadowColor = [GeminiTheme accentIndigo].CGColor;
     self.stickKnobView.layer.shadowOpacity = 0.35;
     self.stickKnobView.layer.shadowRadius = 8.0;
@@ -130,21 +130,21 @@
 
         [self.stickBaseView.topAnchor constraintEqualToAnchor:self.speedTierPill.bottomAnchor constant:10.0],
         [self.stickBaseView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10.0],
-        [self.stickBaseView.widthAnchor constraintEqualToConstant:104.0],
-        [self.stickBaseView.heightAnchor constraintEqualToConstant:104.0],
+        [self.stickBaseView.widthAnchor constraintEqualToConstant:86.0],
+        [self.stickBaseView.heightAnchor constraintEqualToConstant:86.0],
 
         [nLbl.topAnchor constraintEqualToAnchor:self.stickBaseView.topAnchor constant:5.0],
         [nLbl.centerXAnchor constraintEqualToAnchor:self.stickBaseView.centerXAnchor],
 
         [self.stickKnobView.centerXAnchor constraintEqualToAnchor:self.stickBaseView.centerXAnchor],
         [self.stickKnobView.centerYAnchor constraintEqualToAnchor:self.stickBaseView.centerYAnchor],
-        [self.stickKnobView.widthAnchor constraintEqualToConstant:42.0],
-        [self.stickKnobView.heightAnchor constraintEqualToConstant:42.0],
+        [self.stickKnobView.widthAnchor constraintEqualToConstant:36.0],
+        [self.stickKnobView.heightAnchor constraintEqualToConstant:36.0],
 
         [nudgeBox.centerYAnchor constraintEqualToAnchor:self.stickBaseView.centerYAnchor],
         [nudgeBox.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8.0],
         [nudgeBox.widthAnchor constraintEqualToConstant:124.0],
-        [nudgeBox.heightAnchor constraintEqualToConstant:112.0],
+        [nudgeBox.heightAnchor constraintEqualToConstant:98.0],
 
         [upBtn.topAnchor constraintEqualToAnchor:nudgeBox.topAnchor],
         [upBtn.centerXAnchor constraintEqualToAnchor:nudgeBox.centerXAnchor],
@@ -218,7 +218,7 @@
 }
 
 - (void)handleStickPan:(UIPanGestureRecognizer *)pan {
-    CGFloat maxRadius = 31.0;
+    CGFloat maxRadius = 25.0;
     if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
         CGPoint p = [pan locationInView:self.stickBaseView];
         CGPoint center = CGPointMake(self.stickBaseView.bounds.size.width * 0.5, self.stickBaseView.bounds.size.height * 0.5);

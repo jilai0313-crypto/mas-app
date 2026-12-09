@@ -111,7 +111,9 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 @property (nonatomic, strong) GeminiProgressBar *runProgressBar;
 @property (nonatomic, strong) UIButton *gcjToggleBtn;
 
+@property (nonatomic, strong) UIView *routeControlsContainer;
 @property (nonatomic, strong) UIStackView *routeControlsStack;
+@property (nonatomic, strong) NSLayoutConstraint *rightDockTopConstraint;
 @property (nonatomic, strong) GeminiSegmentedPill *speedSegment;
 @property (nonatomic, strong) UISlider *speedSlider;
 @property (nonatomic, strong) UILabel *speedValueLabel;
@@ -798,7 +800,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     [outerStack addArrangedSubview:self.dockMenuStack];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.rightDockView.topAnchor constraintEqualToAnchor:self.topSearchPill.bottomAnchor constant:8.0],
+        (self.rightDockTopConstraint = [self.rightDockView.topAnchor constraintEqualToAnchor:self.topSearchPill.bottomAnchor constant:8.0]),
         [self.rightDockView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12.0],
         [self.rightDockView.widthAnchor constraintEqualToConstant:44.0],
 
@@ -1224,7 +1226,18 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     [variationRow addArrangedSubview:self.driftWidthBtn];
     [self.routeControlsStack addArrangedSubview:variationRow];
 
-    [bodyStack addArrangedSubview:self.routeControlsStack];
+    self.routeControlsContainer = [[UIView alloc] init];
+    self.routeControlsContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    self.routeControlsContainer.clipsToBounds = YES;
+    self.routeControlsStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.routeControlsContainer addSubview:self.routeControlsStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.routeControlsStack.topAnchor constraintEqualToAnchor:self.routeControlsContainer.topAnchor],
+        [self.routeControlsStack.leadingAnchor constraintEqualToAnchor:self.routeControlsContainer.leadingAnchor],
+        [self.routeControlsStack.trailingAnchor constraintEqualToAnchor:self.routeControlsContainer.trailingAnchor],
+        [self.routeControlsStack.bottomAnchor constraintEqualToAnchor:self.routeControlsContainer.bottomAnchor]
+    ]];
+    [bodyStack addArrangedSubview:self.routeControlsContainer];
 
     // 虚拟摇杆面板（摇杆模式显示）
     self.joystickView = [[JoystickOverlayView alloc] init];
@@ -1404,7 +1417,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 
 - (void)handlePanelDrag:(UIPanGestureRecognizer *)pan {
     CGPoint locInSlider = [pan locationInView:self.speedSlider];
-    if (!self.panelCollapsed && !self.routeControlsStack.hidden && CGRectContainsPoint(CGRectInset(self.speedSlider.bounds, -14, -18), locInSlider)) {
+    if (!self.panelCollapsed && !self.routeControlsContainer.hidden && CGRectContainsPoint(CGRectInset(self.speedSlider.bounds, -14, -18), locInSlider)) {
         return;
     }
 
@@ -1577,14 +1590,19 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     BOOL singleMode = (!routeMode && !joystickMode);
     BOOL running = [RouteSimEngine sharedEngine].isRunning;
 
+    BOOL hideRoute = !routeMode;
+    BOOL hideJoy = !joystickMode;
+    BOOL hideAdv = !singleMode;
+    BOOL hideProg = !(routeMode && running);
+    if (self.routeControlsContainer.hidden != hideRoute) self.routeControlsContainer.hidden = hideRoute;
+    if (self.joystickView.hidden != hideJoy) self.joystickView.hidden = hideJoy;
+    if (self.singleAdvancedBtn.hidden != hideAdv) self.singleAdvancedBtn.hidden = hideAdv;
+    if (self.runProgressBar.hidden != hideProg) self.runProgressBar.hidden = hideProg;
+    self.followRunnerCard.hidden = !running;
+
     void (^updates)(void) = ^{
-        self.routeControlsStack.hidden = !routeMode;
-        self.routeControlsStack.alpha = routeMode ? 1.0 : 0.0;
-        self.joystickView.hidden = !joystickMode;
+        self.routeControlsContainer.alpha = routeMode ? 1.0 : 0.0;
         self.joystickView.alpha = joystickMode ? 1.0 : 0.0;
-        self.singleAdvancedBtn.hidden = !singleMode;
-        self.runProgressBar.hidden = !(routeMode && running);
-        self.followRunnerCard.hidden = !running;
         if (routeMode) {
             [self.mapView setSelectedPinCoordinate:kCLLocationCoordinate2DInvalid valid:NO];
             [self.topRightActionBtn setTitle:@"导入 / 操场" forState:UIControlStateNormal];
@@ -1598,8 +1616,13 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
             }
             [self updateRouteSummaryText];
         } else if (joystickMode) {
-            if (!running) {
-                [self.mapView setMovingRunnerCoordinate:kCLLocationCoordinate2DInvalid valid:NO];
+            if (!running && [LocationSimEngine sharedEngine].isSimulating && CLLocationCoordinate2DIsValid([LocationSimEngine sharedEngine].activeWGS84Coordinate)) {
+                CLLocationCoordinate2D curMC = self.gcjConvertEnabled
+                    ? [CoordTransform wgs84ToGcj02:[LocationSimEngine sharedEngine].activeWGS84Coordinate]
+                    : [LocationSimEngine sharedEngine].activeWGS84Coordinate;
+                [self.mapView setMovingRunnerCoordinate:curMC valid:YES];
+                [self.mapView setUserGPSCoordinate:curMC valid:YES];
+                [self centerMapVisiblyOnCoordinate:curMC animated:NO];
             }
             [self.topRightActionBtn setTitle:@"收藏此点" forState:UIControlStateNormal];
             [self.topRightActionBtn setImage:[self symbolImageNamed:@"star.fill" pointSize:11.5 weight:UIImageSymbolWeightSemibold] forState:UIControlStateNormal];
@@ -2285,6 +2308,9 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
         self.activeSimBanner.hidden = YES;
         self.hudCardView.hidden = NO;
     }
+    if (self.rightDockTopConstraint) {
+        self.rightDockTopConstraint.constant = self.activeSimBanner.hidden ? 8.0 : 70.0;
+    }
     if (!self.activeSimBanner.hidden) {
         self.activeBannerGrad.frame = self.activeSimBanner.bounds;
     }
@@ -2489,8 +2515,12 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
                                                                       locationName:self.selectedAddress
                                                                              error:&err];
     [self updateStatusBadge];
-    if ([self isJoystickMode]) {
-        [self.startButton setTitle:(ok ? @"重置摇杆起点" : @"锁定中心为起点") forState:UIControlStateNormal];
+    if (ok && [self isJoystickMode]) {
+        [self.startButton setTitle:@"重置摇杆起点" forState:UIControlStateNormal];
+        CLLocationCoordinate2D mc = self.gcjConvertEnabled ? [CoordTransform wgs84ToGcj02:wgs] : wgs;
+        [self.mapView setMovingRunnerCoordinate:mc valid:YES];
+        [self.mapView setUserGPSCoordinate:mc valid:YES];
+        [self centerMapVisiblyOnCoordinate:mc animated:YES];
     }
 
     if (ok) {
@@ -2844,7 +2874,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
             [weakSelf commitSinglePointLockWithWGS84:[weakSelf effectiveWGS84Coordinate]];
         }
     };
-    [self presentViewController:sheet animated:YES completion:nil];
+    [self presentViewController:sheet animated:NO completion:nil];
 }
 
 - (void)showDiagnosticsAction {
@@ -2863,7 +2893,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
         [weakSelf stopAction];
     };
     self.presentedDiagSheet = diag;
-    [self presentViewController:diag animated:YES completion:nil];
+    [self presentViewController:diag animated:NO completion:nil];
 }
 
 - (void)showSinglePointConfigAction {
@@ -2879,7 +2909,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
             [weakSelf showBannerWithText:@"单点高级参数已保存" accentColor:[GeminiTheme accentIndigo]];
         }
     };
-    [self presentViewController:cfg animated:YES completion:nil];
+    [self presentViewController:cfg animated:NO completion:nil];
 }
 
 - (void)joystickDidMoveWithEastMeters:(double)eastMeters
@@ -2895,7 +2925,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
         [sim startSimulationWithWGS84Coordinate:wgs
                                        altitude:store.singlePointAltitude
                              horizontalAccuracy:store.singlePointAccuracy
-                                     jitterMode:LocationJitterModeStationary
+                                     jitterMode:LocationJitterModeMicroDrift
                                    locationName:@"摇杆实时移动"
                                           error:nil];
     }
@@ -2903,10 +2933,22 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     if ([sim nudgeByEastMeters:eastMeters northMeters:northMeters speed:speedMPS course:courseDegrees error:&err]) {
         CLLocationCoordinate2D mc = self.gcjConvertEnabled ? [CoordTransform wgs84ToGcj02:sim.activeWGS84Coordinate] : sim.activeWGS84Coordinate;
         self.selectedMapCoord = mc;
-        [self.mapView setCenterCoordinate:mc animated:NO];
+        [self.mapView setMovingRunnerCoordinate:mc valid:YES];
+        [self.mapView setUserGPSCoordinate:mc valid:YES];
+        [self.mapView setUserHeadingDegrees:courseDegrees valid:YES];
+        [self centerMapVisiblyOnCoordinate:mc animated:NO];
         [self updateCoordinateDisplay];
         [self updateStatusBadge];
     }
+}
+
+- (void)centerMapVisiblyOnCoordinate:(CLLocationCoordinate2D)coord animated:(BOOL)animated {
+    // 底部面板展开时，将地图中心向南偏移约 22% 视口高度，使定位点稳稳显示在底部面板正上方的可见地图中央
+    MKCoordinateRegion reg = [self.mapView currentMKRegion];
+    double latShift = (!self.panelCollapsed && reg.span.latitudeDelta > 0.0) ? (reg.span.latitudeDelta * 0.22) : 0.0;
+    CLLocationCoordinate2D camCenter = CLLocationCoordinate2DMake(coord.latitude - latShift, coord.longitude);
+    if (!CLLocationCoordinate2DIsValid(camCenter)) camCenter = coord;
+    [self.mapView setCenterCoordinate:camCenter animated:animated];
 }
 
 - (void)exportCurrentRouteAsGPX {
@@ -2924,6 +2966,10 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     [gpx writeToFile:outPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSURL *fileURL = [NSURL fileURLWithPath:outPath];
     UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+    if (share.popoverPresentationController) {
+        share.popoverPresentationController.sourceView = self.view;
+        share.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width * 0.5, self.view.bounds.size.height * 0.85, 1, 1);
+    }
     [self presentViewController:share animated:YES completion:nil];
 }
 
