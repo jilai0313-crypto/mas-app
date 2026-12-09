@@ -1,16 +1,12 @@
 #!/bin/sh
 set -e
 APP_PATH="/var/jb/Applications/SysLocSim.app"
-<<<<<<< HEAD
 
-=======
->>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
 if [ -x "/var/jb/usr/bin/killall" ]; then
     /var/jb/usr/bin/killall -9 SysLocSim >/dev/null 2>&1 || true
 elif command -v killall >/dev/null 2>&1; then
     killall -9 SysLocSim >/dev/null 2>&1 || true
 fi
-<<<<<<< HEAD
 
 # 修复此前 macOS 非 root 打包遗留的 uid=501 (mobile:staff) 属主污染，强制恢复系统级 root:wheel (0:0)
 chown 0:0 "/var/jb/Applications" >/dev/null 2>&1 || true
@@ -19,8 +15,6 @@ if [ -d "$APP_PATH" ]; then
     chmod 0755 "$APP_PATH/SysLocSim" >/dev/null 2>&1 || true
 fi
 
-=======
->>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
 if [ -x "/var/jb/usr/bin/uicache" ]; then
     /var/jb/usr/bin/uicache -p "$APP_PATH" || true
 elif command -v uicache >/dev/null 2>&1; then

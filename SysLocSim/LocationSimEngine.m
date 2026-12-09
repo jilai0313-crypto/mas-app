@@ -16,34 +16,6 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
 - (void)startLocationSimulation;
 @end
 
-/// 动态兼容 iOS 13.4+ / iOS 15+ CLLocation 完整构造器（老版 Kali SDK 亦可零警告编译，ARC 自动管理 init 引用计数）
-@protocol SysLocSourceInfoCompat <NSObject>
-- (instancetype)initWithSoftwareSimulationState:(BOOL)isSoftware
-                      andExternalAccessoryState:(BOOL)isAccessory;
-@end
-
-@protocol SysLocCLLocationCompat <NSObject>
-- (instancetype)initWithCoordinate:(CLLocationCoordinate2D)coordinate
-                          altitude:(CLLocationDistance)altitude
-                horizontalAccuracy:(CLLocationAccuracy)hAccuracy
-                  verticalAccuracy:(CLLocationAccuracy)vAccuracy
-                            course:(CLLocationDirection)course
-                    courseAccuracy:(double)courseAccuracy
-                             speed:(CLLocationSpeed)speed
-                     speedAccuracy:(double)speedAccuracy
-                         timestamp:(NSDate *)timestamp
-                 sourceInformation:(nullable id)sourceInfo;
-- (instancetype)initWithCoordinate:(CLLocationCoordinate2D)coordinate
-                          altitude:(CLLocationDistance)altitude
-                horizontalAccuracy:(CLLocationAccuracy)hAccuracy
-                  verticalAccuracy:(CLLocationAccuracy)vAccuracy
-                            course:(CLLocationDirection)course
-                    courseAccuracy:(double)courseAccuracy
-                             speed:(CLLocationSpeed)speed
-                     speedAccuracy:(double)speedAccuracy
-                         timestamp:(NSDate *)timestamp;
-@end
-
 @interface LocationSimEngine ()
 @property (nonatomic, strong) id<CLSimulationManagerPrivate> simManager;
 @property (nonatomic, assign, readwrite) BOOL isSimulating;
@@ -160,66 +132,11 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
                                          course:(CLLocationDirection)course
                                           speed:(CLLocationSpeed)speed
                                       timestamp:(NSDate *)timestamp {
-<<<<<<< HEAD
     // 严格对齐 Kali 实测验证通过的标准 CLLocation 构造方式，保持 GPS 级精度 (<16m 且 verticalAccuracy > 0)
-=======
-    // 严格保持 GPS 级水平/垂直精度（<20m 且 verticalAccuracy > 0），防止腾讯 LBS 误判为粗粒度基站/Wi-Fi 定位而触发回退
->>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
     double safeHAcc = fmax(3.2, fmin(16.0, hAcc));
     double safeVAcc = fmax(3.0, fmin(12.0, safeHAcc * 0.85));
     double safeSpeed = (speed >= 0.0) ? speed : 0.0;
     double safeCourse = (course >= 0.0 && course <= 360.0) ? course : -1.0;
-<<<<<<< HEAD
-=======
-    double courseAcc = (safeCourse >= 0.0) ? 10.0 : -1.0;
-    double speedAcc = 0.35;
-
-    static BOOL sCheckedSelectors = NO;
-    static BOOL sHasInitWithSource = NO;
-    static BOOL sHasInitWithAcc = NO;
-    static Class sSourceInfoClass = Nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        SEL srcInitSel = NSSelectorFromString(@"initWithSoftwareSimulationState:andExternalAccessoryState:");
-        Class cls = NSClassFromString(@"CLLocationSourceInformation");
-        if (cls && [cls instancesRespondToSelector:srcInitSel]) {
-            sSourceInfoClass = cls;
-        }
-        SEL locSrcSel = NSSelectorFromString(@"initWithCoordinate:altitude:horizontalAccuracy:verticalAccuracy:course:courseAccuracy:speed:speedAccuracy:timestamp:sourceInformation:");
-        SEL locAccSel = NSSelectorFromString(@"initWithCoordinate:altitude:horizontalAccuracy:verticalAccuracy:course:courseAccuracy:speed:speedAccuracy:timestamp:");
-        sHasInitWithSource = [CLLocation instancesRespondToSelector:locSrcSel];
-        sHasInitWithAcc = [CLLocation instancesRespondToSelector:locAccSel];
-        sCheckedSelectors = YES;
-    });
-    (void)sCheckedSelectors;
-
-    if (sHasInitWithSource && sSourceInfoClass) {
-        id srcInfo = [(id<SysLocSourceInfoCompat>)[sSourceInfoClass alloc] initWithSoftwareSimulationState:NO
-                                                                                 andExternalAccessoryState:NO];
-        return (CLLocation *)[(id<SysLocCLLocationCompat>)[CLLocation alloc] initWithCoordinate:coord
-                                                                                       altitude:altitude
-                                                                             horizontalAccuracy:safeHAcc
-                                                                               verticalAccuracy:safeVAcc
-                                                                                         course:safeCourse
-                                                                                 courseAccuracy:courseAcc
-                                                                                          speed:safeSpeed
-                                                                                  speedAccuracy:speedAcc
-                                                                                      timestamp:timestamp
-                                                                              sourceInformation:srcInfo];
-    }
-
-    if (sHasInitWithAcc) {
-        return (CLLocation *)[(id<SysLocCLLocationCompat>)[CLLocation alloc] initWithCoordinate:coord
-                                                                                       altitude:altitude
-                                                                             horizontalAccuracy:safeHAcc
-                                                                               verticalAccuracy:safeVAcc
-                                                                                         course:safeCourse
-                                                                                 courseAccuracy:courseAcc
-                                                                                          speed:safeSpeed
-                                                                                  speedAccuracy:speedAcc
-                                                                                      timestamp:timestamp];
-    }
->>>>>>> 6bd254300c6e5c23f3b8321078a0d495e2872299
 
     return [[CLLocation alloc] initWithCoordinate:coord
                                          altitude:altitude
