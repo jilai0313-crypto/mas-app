@@ -1,9 +1,8 @@
 Package: com.research.syslocsim
 Name: Mas
-Version: 3.3.2
+Version: 3.3.3
 Architecture: iphoneos-arm64
 Description: iOS Rootless 系统级定位与多圈有机变异拟真跑步工具（v3.1 Gemini 极光毛玻璃美学 UI、高帧率丝滑地图引擎、50圈平滑变道不重样、随机起点与实时双层轨迹）
 Maintainer: Developer
 Author: Developer
 Section: Utilities
-Installed-Size: 1200

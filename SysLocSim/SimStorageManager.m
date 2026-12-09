@@ -38,17 +38,22 @@ static NSString *const kFollowRunnerKey          = @"SysLocSim_FollowRunner_v33"
     return [NSUserDefaults standardUserDefaults];
 }
 
-- (NSString *)documentsDirectory {
-    NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    return dir ?: @"/tmp";
+- (NSString *)storageDirectory {
+    NSString *base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    if (!base.length) {
+        base = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"/tmp";
+    }
+    NSString *dir = [base stringByAppendingPathComponent:@"SysLocSim"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
 }
 
 - (NSString *)routesFilePath {
-    return [[self documentsDirectory] stringByAppendingPathComponent:@"SysLocSim_Routes.json"];
+    return [[self storageDirectory] stringByAppendingPathComponent:@"SysLocSim_Routes.json"];
 }
 
 - (NSString *)checkpointFilePath {
-    return [[self documentsDirectory] stringByAppendingPathComponent:@"SysLocSim_Checkpoint.json"];
+    return [[self storageDirectory] stringByAppendingPathComponent:@"SysLocSim_Checkpoint.json"];
 }
 
 #pragma mark - 收藏地点
@@ -115,23 +120,35 @@ static NSString *const kFollowRunnerKey          = @"SysLocSim_FollowRunner_v33"
     self.routesLoaded = YES;
     self.cachedRoutes = [NSMutableArray array];
 
-    NSString *path = [self routesFilePath];
-    NSData *data = [NSData dataWithContentsOfFile:path];
+    // 1. 优先读 Application Support/SysLocSim/SysLocSim_Routes.json
+    NSData *data = [NSData dataWithContentsOfFile:[self routesFilePath]];
     if (data.length > 0) {
         id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if ([obj isKindOfClass:[NSArray class]]) {
+        if ([obj isKindOfClass:[NSArray class]] && [(NSArray *)obj count] > 0) {
             [self.cachedRoutes addObjectsFromArray:(NSArray *)obj];
             return;
         }
     }
 
-    // 从旧版 NSUserDefaults 一次性平滑迁移，释放 plist 体积
-    NSArray *legacy = [[self ud] arrayForKey:kLegacyRoutesStorageKey];
-    if (legacy.count > 0) {
-        [self.cachedRoutes addObjectsFromArray:legacy];
+    // 2. 兼容旧版 Documents/SysLocSim_Routes.json
+    NSString *oldDoc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (oldDoc.length > 0) {
+        NSData *oldData = [NSData dataWithContentsOfFile:[oldDoc stringByAppendingPathComponent:@"SysLocSim_Routes.json"]];
+        if (oldData.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:oldData options:0 error:nil];
+            if ([obj isKindOfClass:[NSArray class]] && [(NSArray *)obj count] > 0) {
+                [self.cachedRoutes addObjectsFromArray:(NSArray *)obj];
+                [self persistRoutesToDisk];
+                return;
+            }
+        }
+    }
+
+    // 3. NSUserDefaults 兜底读取（确保 Rootless 系统 App 绝不丢存档）
+    NSArray *backup = [[self ud] arrayForKey:kLegacyRoutesStorageKey];
+    if (backup.count > 0) {
+        [self.cachedRoutes addObjectsFromArray:backup];
         [self persistRoutesToDisk];
-        [[self ud] removeObjectForKey:kLegacyRoutesStorageKey];
-        [[self ud] synchronize];
     }
 }
 
@@ -139,9 +156,15 @@ static NSString *const kFollowRunnerKey          = @"SysLocSim_FollowRunner_v33"
     NSArray *snapshot = [self.cachedRoutes copy];
     NSString *path = [self routesFilePath];
     NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+    BOOL fileOK = NO;
     if (json) {
-        [json writeToFile:path atomically:YES];
+        fileOK = [json writeToFile:path atomically:NO];
     }
+    // 双写备份到 NSUserDefaults（最多保留最近 10 条轻量化备份，确保重进 App 100% 不丢）
+    NSArray *udBackup = (snapshot.count > 10) ? [snapshot subarrayWithRange:NSMakeRange(0, 10)] : snapshot;
+    [[self ud] setObject:udBackup forKey:kLegacyRoutesStorageKey];
+    [[self ud] synchronize];
+    (void)fileOK;
 }
 
 - (NSArray<NSDictionary *> *)loadSavedRoutes {
@@ -203,6 +226,8 @@ static NSString *const kFollowRunnerKey          = @"SysLocSim_FollowRunner_v33"
     [self ensureRoutesLoaded];
     [self.cachedRoutes removeAllObjects];
     [[NSFileManager defaultManager] removeItemAtPath:[self routesFilePath] error:nil];
+    [[self ud] removeObjectForKey:kLegacyRoutesStorageKey];
+    [[self ud] synchronize];
 }
 
 #pragma mark - 长跑断点快照

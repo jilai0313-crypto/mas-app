@@ -39,7 +39,6 @@ jobs:
           rm -rf build_src
           cp -R SysLocSim build_src
 
-          # 自动附加构建号（如 3.3.2-6），每次生成全新文件名，彻底消除 GitHub Pages CDN 缓存冲突
           BASE_VER=$(grep -E '^Version:' build_src/control | awk '{print $2}' | tr -d '\r' | cut -d'-' -f1)
           FULL_VER="${BASE_VER}-${GITHUB_RUN_NUMBER}"
           sed -i '' "s/^Version:.*/Version: ${FULL_VER}/" build_src/control
@@ -58,14 +57,12 @@ jobs:
           dpkg-deb -R "$DEB_FILE" repack_deb
           REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
 
-          # 使用 macOS 原生 codesign 写入 iOS 17 必需的 XML + DER 双格式权限签名
           codesign --force --sign - \
             --entitlements entitlements.plist \
             --identifier com.research.syslocsim \
             --generate-entitlement-der \
             "$REPACK_BIN"
 
-          # 强校验签名权限（未签入则直接中断构建）
           codesign -d --entitlements - "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
           dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
           ls -lh packages/

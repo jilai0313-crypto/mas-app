@@ -1,4 +1,5 @@
 #import "LocationSimEngine.h"
+#import <AVFoundation/AVFoundation.h>
 
 @protocol CLSimulationManagerPrivate <NSObject>
 @optional
@@ -20,6 +21,7 @@
 @property (nonatomic, assign) CLLocationDirection activeCourse;
 @property (nonatomic, assign) CLLocationSpeed activeSpeed;
 @property (nonatomic, strong, nullable) dispatch_source_t keepAliveTimer;
+@property (nonatomic, strong, nullable) AVAudioPlayer *bgSilentPlayer;
 @end
 
 @implementation LocationSimEngine
@@ -47,11 +49,67 @@
     return self;
 }
 
+#pragma mark - 后台静音保活（确保切去微信/腾讯地图时仍持续刷新鲜活时间戳）
+
+- (NSData *)makeSilentWavData {
+    uint32_t sampleRate = 8000;
+    uint16_t numChannels = 1;
+    uint16_t bitsPerSample = 16;
+    uint32_t dataSize = sampleRate * numChannels * (bitsPerSample / 8);
+    uint32_t chunkSize = 36 + dataSize;
+    uint32_t byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+    uint16_t blockAlign = numChannels * (bitsPerSample / 8);
+
+    NSMutableData *wav = [NSMutableData dataWithCapacity:(44 + dataSize)];
+    [wav appendBytes:"RIFF" length:4];
+    [wav appendBytes:&chunkSize length:4];
+    [wav appendBytes:"WAVEfmt " length:8];
+    uint32_t subchunk1Size = 16;
+    uint16_t audioFormat = 1;
+    [wav appendBytes:&subchunk1Size length:4];
+    [wav appendBytes:&audioFormat length:2];
+    [wav appendBytes:&numChannels length:2];
+    [wav appendBytes:&sampleRate length:4];
+    [wav appendBytes:&byteRate length:4];
+    [wav appendBytes:&blockAlign length:2];
+    [wav appendBytes:&bitsPerSample length:2];
+    [wav appendBytes:"data" length:4];
+    [wav appendBytes:&dataSize length:4];
+    [wav increaseLengthBy:dataSize];
+    return wav;
+}
+
+- (void)startBackgroundAudioKeepAlive {
+    if (self.bgSilentPlayer && self.bgSilentPlayer.isPlaying) return;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [session setCategory:AVAudioSessionCategoryPlayback
+             withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                   error:nil];
+    [session setActive:YES error:nil];
+
+    NSError *err = nil;
+    self.bgSilentPlayer = [[AVAudioPlayer alloc] initWithData:[self makeSilentWavData] error:&err];
+    if (self.bgSilentPlayer && !err) {
+        self.bgSilentPlayer.numberOfLoops = -1;
+        self.bgSilentPlayer.volume = 0.0f;
+        [self.bgSilentPlayer prepareToPlay];
+        [self.bgSilentPlayer play];
+    }
+}
+
+- (void)stopBackgroundAudioKeepAlive {
+    if (self.bgSilentPlayer) {
+        [self.bgSilentPlayer stop];
+        self.bgSilentPlayer = nil;
+    }
+}
+
+#pragma mark - 定位注入接口
+
 - (BOOL)startSimulationWithWGS84Coordinate:(CLLocationCoordinate2D)wgs84Coord
                                   altitude:(CLLocationDistance)altitude
                                      error:(NSError * _Nullable * _Nullable)error {
     double acc = 5.0 + (arc4random_uniform(50) / 10.0);
-    // 单点锁定/切点时强制重启 CLSimulationManager 会话，避免 iOS 17 locationd 继续重复旧静态点
     BOOL ok = [self pushLocationToDaemonWithWGS84:wgs84Coord
                                          altitude:altitude
                                          accuracy:acc
@@ -60,6 +118,7 @@
                                      forceRestart:YES
                                             error:error];
     if (ok) {
+        [self startBackgroundAudioKeepAlive];
         [self startKeepAliveTimer];
     }
     return ok;
@@ -191,22 +250,29 @@
     dispatch_queue_t q = dispatch_get_main_queue();
     self.keepAliveTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
     dispatch_source_set_timer(self.keepAliveTimer,
-                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                              (uint64_t)(1.5 * NSEC_PER_SEC),
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                              (uint64_t)(1.2 * NSEC_PER_SEC),
                               (uint64_t)(0.15 * NSEC_PER_SEC));
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(self.keepAliveTimer, ^{
         if (!weakSelf || !weakSelf.isSimulating || !CLLocationCoordinate2DIsValid(weakSelf.activeWGS84Coordinate)) {
             return;
         }
-        double acc = fmax(4.5, fmin(11.0, weakSelf.activeAccuracy + ((double)arc4random_uniform(10) - 4.5) * 0.1));
-        [weakSelf pushLocationToDaemonWithWGS84:weakSelf.activeWGS84Coordinate
+        // ±0.5m 真实 GPS 微抖动 + 鲜活时间戳，突破腾讯/微信定位 SDK 的 distanceFilter 静止去重
+        double dLat = (((double)arc4random_uniform(1000) / 1000.0) - 0.5) * 0.000008;
+        double dLon = (((double)arc4random_uniform(1000) / 1000.0) - 0.5) * 0.000008;
+        CLLocationCoordinate2D base = weakSelf.activeWGS84Coordinate;
+        CLLocationCoordinate2D jittered = CLLocationCoordinate2DMake(base.latitude + dLat, base.longitude + dLon);
+        double acc = fmax(4.5, fmin(10.5, weakSelf.activeAccuracy + ((double)arc4random_uniform(10) - 4.5) * 0.15));
+        [weakSelf pushLocationToDaemonWithWGS84:jittered
                                        altitude:weakSelf.activeAltitude
                                        accuracy:acc
                                          course:weakSelf.activeCourse
                                           speed:weakSelf.activeSpeed
                                    forceRestart:NO
                                           error:nil];
+        // 保持锚点不漂移
+        weakSelf.activeWGS84Coordinate = base;
     });
     dispatch_resume(self.keepAliveTimer);
 }
@@ -220,6 +286,7 @@
 
 - (BOOL)stopSimulationWithError:(NSError * _Nullable * _Nullable)error {
     [self stopKeepAliveTimer];
+    [self stopBackgroundAudioKeepAlive];
     if (!self.simManager) {
         Class simClass = NSClassFromString(@"CLSimulationManager");
         if (simClass) {

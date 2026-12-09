@@ -187,6 +187,22 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     [self.mapView setCenterCoordinate:self.selectedMapCoord zoomLevel:15.5 animated:NO];
     [self.mapView setSelectedPinCoordinate:kCLLocationCoordinate2DInvalid valid:NO];
     [self updateCoordinateDisplay];
+    // 启动时静默预载最近一次存档路线，切到「路线模拟」立即可用，无需重复导入
+    NSDictionary *latestSaved = [[SimStorageManager sharedManager] loadSavedRoutes].firstObject;
+    if (latestSaved) {
+        NSArray *packed = latestSaved[@"coords"];
+        NSMutableArray<NSValue *> *restored = [NSMutableArray arrayWithCapacity:packed.count];
+        for (NSArray *pair in packed) {
+            if ([pair isKindOfClass:[NSArray class]] && pair.count >= 2) {
+                [restored addObject:[NSValue valueWithMKCoordinate:CLLocationCoordinate2DMake([pair[0] doubleValue], [pair[1] doubleValue])]];
+            }
+        }
+        if (restored.count >= 2) {
+            self.plannedRouteCoords = [restored copy];
+            self.activeRouteName = latestSaved[@"name"] ?: @"上次路线";
+            [self.mapView setRouteCoordinates:self.plannedRouteCoords];
+        }
+    }
     [self refreshUIForCurrentModeAnimated:NO];
 }
 
@@ -2179,6 +2195,10 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 - (void)applyRouteCoordinates:(NSArray<NSValue *> *)coords {
     self.plannedRouteCoords = [coords copy];
     [self.mapView setRouteCoordinates:coords];
+    if (coords.count >= 2) {
+        NSString *saveName = (self.activeRouteName.length > 0) ? self.activeRouteName : @"自定义手绘路线";
+        [[SimStorageManager sharedManager] saveRouteWithName:saveName coords:coords];
+    }
     [self updateRouteSummaryText];
 }
 
