@@ -1,0 +1,9 @@
+* text=auto eol=lf
+SysLocSim/layout/DEBIAN/* text eol=lf
+SysLocSim/Makefile text eol=lf
+SysLocSim/control text eol=lf
+*.yml text eol=lf
+*.py text eol=lf
+*.m text eol=lf
+*.h text eol=lf
+*.plist text eol=lf

@@ -344,11 +344,15 @@
         ? [NSString stringWithFormat:@"注入：%.6f, %.6f（海拔 %.0fm / 精度 %.1fm）",
            sim.activeWGS84Coordinate.latitude, sim.activeWGS84Coordinate.longitude, sim.activeAltitude, sim.activeAccuracy]
         : @"注入：暂无活跃注入";
-    NSString *echoText = self.latestSystemLocation
-        ? [NSString stringWithFormat:@"回读：%.6f, %.6f",
-           self.latestSystemLocation.coordinate.latitude,
-           self.latestSystemLocation.coordinate.longitude]
-        : @"回读：暂未收到 CLLocation 回调";
+    NSString *echoText = @"回读：暂未收到 CLLocation 回调";
+    if (self.latestSystemLocation) {
+        NSTimeInterval age = fabs([[NSDate date] timeIntervalSinceDate:self.latestSystemLocation.timestamp]);
+        echoText = [NSString stringWithFormat:@"回读：%.6f, %.6f（鲜活度 %.1fs 前 / 精度 %.1fm）",
+                    self.latestSystemLocation.coordinate.latitude,
+                    self.latestSystemLocation.coordinate.longitude,
+                    age,
+                    self.latestSystemLocation.horizontalAccuracy];
+    }
     NSString *deltaBadge = (echoDelta < 0) ? @"待机" : (echoDelta < 25.0 ? [NSString stringWithFormat:@"±%.1fm", echoDelta] : [NSString stringWithFormat:@"偏%.0fm", echoDelta]);
     UIColor *deltaColor = (echoDelta < 0) ? [GeminiTheme textSecondaryColor] : (echoDelta < 25.0 ? [GeminiTheme accentEmerald] : [GeminiTheme accentCoral]);
     [self.cardsStack addArrangedSubview:[self buildDiagnosticCardWithTitle:@"3. 注入坐标 vs 系统回读"
@@ -357,10 +361,15 @@
                                                                     detail:[NSString stringWithFormat:@"%@\n%@", injText, echoText]]];
 
     BOOL bgAlive = [BackgroundKeepAliveManager sharedManager].isPlaying;
-    [self.cardsStack addArrangedSubview:[self buildDiagnosticCardWithTitle:@"4. 后台保活与防断流"
-                                                                     badge:(bgAlive ? @"保活中" : @"未激活")
+    [self.cardsStack addArrangedSubview:[self buildDiagnosticCardWithTitle:@"4. 后台保活与高频脉冲"
+                                                                     badge:(bgAlive ? @"0.6s 脉冲保活中" : @"未激活")
                                                                 badgeColor:(bgAlive ? [GeminiTheme accentEmerald] : [GeminiTheme textSecondaryColor])
-                                                                    detail:(bgAlive ? @"全局静音保活运行中（支持来电中断自动恢复）。" : @"开启单点锁定后将自动启用后台混音保活。")]];
+                                                                    detail:(bgAlive ? @"不可闻微抖音频 + 后台任务续期运行中，持续向微信/腾讯地图推送鲜活时间戳。" : @"开启单点锁定后将自动启用后台防断流保活。")]];
+
+    [self.cardsStack addArrangedSubview:[self buildDiagnosticCardWithTitle:@"5. 微信 / 腾讯地图生效提示"
+                                                                     badge:@"必看"
+                                                                badgeColor:[GeminiTheme accentBlue]
+                                                                    detail:@"① 请确认系统「设置 → 隐私与安全性 → 定位服务 → 微信 / 腾讯地图」已开启「精确位置」；\n② 跨城锁点后若微信仍显示旧缓存，上滑杀掉微信后台重进（或开关一次 Wi-Fi 刷新 BSSID 缓存）即可秒切。"]];
 }
 
 @end

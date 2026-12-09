@@ -61,6 +61,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 @property (nonatomic, strong) GeminiGlassView *hudCardView;
 @property (nonatomic, strong) UIView *hudStatusDot;
 @property (nonatomic, strong) UILabel *liveHudLabel;
+@property (nonatomic, strong, nullable) CLLocation *lastLiveSystemLocation;
 @property (nonatomic, assign) CLLocationCoordinate2D lastLiveGPSCoord;
 @property (nonatomic, assign) BOOL hasLiveGPSCoord;
 @property (nonatomic, assign) CFTimeInterval lastHudUpdateTime;
@@ -1452,11 +1453,18 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 - (void)setupLocationManager {
     self.locationManager = [[CLLocationManager alloc] init];
     self.locationManager.delegate = self;
-    self.locationManager.desiredAccuracy = kCLLocationAccuracyBest;
+    self.locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation;
+    self.locationManager.distanceFilter = kCLDistanceFilterNone;
+    self.locationManager.activityType = CLActivityTypeFitness;
     self.locationManager.allowsBackgroundLocationUpdates = YES;
     self.locationManager.pausesLocationUpdatesAutomatically = NO;
-    [self.locationManager requestWhenInUseAuthorization];
-    [self.locationManager requestAlwaysAuthorization];
+
+    CLAuthorizationStatus status = [CLLocationManager authorizationStatus];
+    if (status == kCLAuthorizationStatusNotDetermined) {
+        [self.locationManager requestWhenInUseAuthorization];
+    } else if (status == kCLAuthorizationStatusAuthorizedWhenInUse) {
+        [self.locationManager requestAlwaysAuthorization];
+    }
     [self.locationManager startUpdatingLocation];
     if ([CLLocationManager headingAvailable]) {
         self.locationManager.headingFilter = 2.0;
@@ -2801,6 +2809,7 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
     CLLocation *latest = locations.lastObject;
     if (!latest) return;
+    self.lastLiveSystemLocation = latest;
     self.lastLiveGPSCoord = latest.coordinate;
     self.hasLiveGPSCoord = YES;
     [self updateLiveHudForce:NO];
@@ -2824,11 +2833,24 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
     }
 }
 
-- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
-    [self.locationManager startUpdatingLocation];
-    if ([CLLocationManager headingAvailable]) {
-        [self.locationManager startUpdatingHeading];
+- (void)handleAuthorizationStatusUpdated:(CLAuthorizationStatus)status {
+    if (status == kCLAuthorizationStatusAuthorizedWhenInUse) {
+        [self.locationManager requestAlwaysAuthorization];
     }
+    if (status == kCLAuthorizationStatusAuthorizedAlways || status == kCLAuthorizationStatusAuthorizedWhenInUse) {
+        [self.locationManager startUpdatingLocation];
+        if ([CLLocationManager headingAvailable]) {
+            [self.locationManager startUpdatingHeading];
+        }
+    }
+}
+
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    [self handleAuthorizationStatusUpdated:[CLLocationManager authorizationStatus]];
+}
+
+- (void)locationManager:(CLLocationManager *)manager didChangeAuthorizationStatus:(CLAuthorizationStatus)status {
+    [self handleAuthorizationStatusUpdated:status];
 }
 
 - (void)locationManager:(CLLocationManager *)manager didUpdateHeading:(CLHeading *)newHeading {
@@ -2880,7 +2902,9 @@ typedef NS_ENUM(NSInteger, CrosshairStyleType) {
 - (void)showDiagnosticsAction {
     [self triggerLightHaptic];
     SimDiagnosticsSheetViewController *diag = [[SimDiagnosticsSheetViewController alloc] init];
-    if (self.hasLiveGPSCoord) {
+    if (self.lastLiveSystemLocation) {
+        diag.latestSystemLocation = self.lastLiveSystemLocation;
+    } else if (self.hasLiveGPSCoord) {
         diag.latestSystemLocation = [[CLLocation alloc] initWithLatitude:self.lastLiveGPSCoord.latitude
                                                                longitude:self.lastLiveGPSCoord.longitude];
     }

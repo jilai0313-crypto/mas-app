@@ -1,4 +1,4 @@
-name: Build & Publish Mas (Sileo Repo + TrollStore)
+name: Build & Publish Mas (Linux Kali-Identical Toolchain)
 
 on:
   push:
@@ -16,37 +16,106 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Theos build tools (ldid & dpkg)
+      - name: Install Debian/Kali build dependencies
         run: |
-          brew install ldid-procursus dpkg
+          sudo apt-get update
+          sudo apt-get install -y bash curl wget sudo build-essential pkg-config fakeroot git perl unzip zip xz-utils dpkg python3 ca-certificates file libxml2 libzstd1 zlib1g libssl-dev libplist-dev libplist++-dev
+          if ! sudo apt-get install -y libtinfo5 2>/dev/null; then
+            if [ -e /lib/x86_64-linux-gnu/libtinfo.so.6 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
+              sudo ln -s /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5
+            fi
+          fi
 
-      - name: Setup Theos with native Xcode iPhoneOS SDK
+      - name: Setup Linux Theos + iOSToolchain + Procursus ldid + iPhoneOS16.5.sdk
         run: |
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
-          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-          SDK_NAME="$(basename "$SDK_PATH")"
-          mkdir -p "$HOME/theos/sdks"
-          ln -s "$SDK_PATH" "$HOME/theos/sdks/$SDK_NAME"
-          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          export THEOS="$HOME/theos"
+          CI=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" || true
 
-      - name: Prepare build workspace & unique build version
+          if [ ! -d "$THEOS/makefiles" ]; then
+            rm -rf "$THEOS"
+            git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          fi
+
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+
+          if [ ! -x "$THEOS/toolchain/linux/iphone/bin/clang" ]; then
+            echo "Downloading official Linux iOS cross-toolchain (L1ghtmann/llvm-project)..."
+            curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" | tar -xJf - -C "$THEOS/toolchain/"
+          fi
+
+          # 强制使用最新 Linux Procursus ldid（若预编译二进制缺旧版动态库则自动源码秒编，100% 写入 XML + DER 权限）
+          echo "Installing latest Procursus ldid..."
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" -o /tmp/ldid_procursus || true
+          chmod +x /tmp/ldid_procursus 2>/dev/null || true
+          if [ ! -x /tmp/ldid_procursus ] || ldd /tmp/ldid_procursus 2>/dev/null | grep -q "not found"; then
+            echo "Building ProcursusTeam/ldid natively from source..."
+            rm -rf /tmp/ldid_src
+            git clone --depth 1 https://github.com/ProcursusTeam/ldid.git /tmp/ldid_src
+            make -C /tmp/ldid_src -j2
+            cp -f /tmp/ldid_src/ldid /tmp/ldid_procursus
+            chmod +x /tmp/ldid_procursus
+          fi
+          sudo cp -f /tmp/ldid_procursus /usr/local/bin/ldid
+          mkdir -p "$THEOS/toolchain/linux/iphone/bin" "$THEOS/bin"
+          cp -f /tmp/ldid_procursus "$THEOS/toolchain/linux/iphone/bin/ldid"
+          cp -f /tmp/ldid_procursus "$THEOS/bin/ldid"
+
+          # 安装 theos/sdks 官方修补版 iPhoneOS16.5.sdk（含私有框架 .tbd，彻底告别 macOS Xcode 18 SDK 差异）
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            rm -rf "$THEOS/sdks"/iPhoneOS*.sdk
+            echo "Downloading patched iPhoneOS16.5.sdk from theos/sdks releases..."
+            curl -fsSL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" | tar -xJf - -C "$THEOS/sdks/"
+          fi
+
+          ls -la "$THEOS/sdks"
+          "$THEOS/toolchain/linux/iphone/bin/clang" --version
+
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "$THEOS/toolchain/linux/iphone/bin" >> "$GITHUB_PATH"
+
+      - name: Prepare build workspace & sync version metadata
         run: |
           rm -rf build_src
           cp -R SysLocSim build_src
 
-          BASE_VER=$(grep -E '^Version:' build_src/control | awk '{print $2}' | tr -d '\r' | cut -d'-' -f1)
-          FULL_VER="${BASE_VER}-${GITHUB_RUN_NUMBER}"
-          sed -i '' "s/^Version:.*/Version: ${FULL_VER}/" build_src/control
-          echo "Building version: ${FULL_VER}"
+          python3 - << 'PY'
+          import os, plistlib, re
 
-          chmod +x build_src/layout/DEBIAN/postinst build_src/layout/DEBIAN/postrm
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
+          ctrl_path = "build_src/control"
+          with open(ctrl_path, "r", encoding="utf-8") as f:
+              ctrl = f.read().replace("\r\n", "\n")
+          m = re.search(r"^Version:\s*([^\s-]+)", ctrl, flags=re.M)
+          base_ver = m.group(1) if m else "3.4.4"
+          full_ver = f"{base_ver}-{run_num}"
+          ctrl = re.sub(r"^Version:.*$", f"Version: {full_ver}", ctrl, flags=re.M)
+          with open(ctrl_path, "w", encoding="utf-8", newline="\n") as f:
+              f.write(ctrl)
 
-      - name: Compile Rootless .deb & sign with ldid-procursus (matching Kali Procursus ldid)
+          plist_path = "build_src/Resources/Info.plist"
+          with open(plist_path, "rb") as f:
+              pl = plistlib.load(f)
+          pl["CFBundleShortVersionString"] = base_ver
+          pl["CFBundleVersion"] = str(run_num)
+          with open(plist_path, "wb") as f:
+              plistlib.dump(pl, f)
+          print(f"Building version: {full_ver}")
+          PY
+
+          for s in build_src/layout/DEBIAN/prerm build_src/layout/DEBIAN/postinst build_src/layout/DEBIAN/postrm; do
+            if [ -f "$s" ]; then
+              tr -d '\r' < "$s" > "${s}.lf" && mv "${s}.lf" "$s"
+              chmod 0755 "$s"
+            fi
+          done
+
+      - name: Compile Rootless .deb & enforce root:root (0:0) ownership + ldid entitlements
         run: |
           cd build_src
           make clean
@@ -55,11 +124,17 @@ jobs:
           DEB_FILE=$(ls -t packages/*.deb | head -n 1)
           rm -rf repack_deb && mkdir -p repack_deb
           dpkg-deb -R "$DEB_FILE" repack_deb
+          chmod 0755 repack_deb/DEBIAN/postinst repack_deb/DEBIAN/postrm repack_deb/DEBIAN/prerm 2>/dev/null || true
           REPACK_BIN=$(find repack_deb -type f -name "SysLocSim" | head -n 1)
+          chmod 0755 "$REPACK_BIN"
 
           ldid -Sentitlements.plist -Icom.research.syslocsim "$REPACK_BIN"
           ldid -e "$REPACK_BIN" | grep -q "com.apple.locationd.simulation"
-          dpkg-deb -Zgzip -b repack_deb "$DEB_FILE"
+          ldid -e "$REPACK_BIN" | grep -q "com.apple.private.corelocation.simulation"
+
+          # 强制 --root-owner-group (0:0)，防止非 root CI 账号把 /var/jb/Applications/SysLocSim.app 打包成 uid=501/1001
+          dpkg-deb --root-owner-group -Zgzip -b repack_deb "$DEB_FILE"
+          dpkg-deb -c "$DEB_FILE"
           ls -lh packages/
 
       - name: Package TrollStore .tipa
@@ -68,6 +143,7 @@ jobs:
           VERSION=$(grep -E '^Version:' control | awk '{print $2}' | tr -d '\r')
           APP_DIR=$(find .theos -type d -name "SysLocSim.app" | head -n 1)
 
+          chmod 0755 "$APP_DIR/SysLocSim"
           ldid -Sentitlements.plist -Icom.research.syslocsim "$APP_DIR/SysLocSim"
           ldid -e "$APP_DIR/SysLocSim" | grep -q "com.apple.locationd.simulation"
 

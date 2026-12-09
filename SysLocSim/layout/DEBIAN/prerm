@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ -x "/var/jb/usr/bin/killall" ]; then
+    /var/jb/usr/bin/killall -9 SysLocSim >/dev/null 2>&1 || true
+elif command -v killall >/dev/null 2>&1; then
+    killall -9 SysLocSim >/dev/null 2>&1 || true
+fi
+exit 0

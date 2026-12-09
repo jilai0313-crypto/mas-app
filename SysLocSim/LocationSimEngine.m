@@ -8,6 +8,7 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
 @optional
 @property (assign, nonatomic) int locationDeliveryBehavior;
 @property (assign, nonatomic) int locationRepeatBehavior;
+@property (assign, nonatomic) double locationInterval;
 - (void)stopLocationSimulation;
 - (void)clearSimulatedLocations;
 - (void)appendSimulatedLocation:(CLLocation *)location;
@@ -17,7 +18,6 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
 
 @interface LocationSimEngine ()
 @property (nonatomic, strong) id<CLSimulationManagerPrivate> simManager;
-@property (nonatomic, strong) dispatch_queue_t simQueue;
 @property (nonatomic, assign, readwrite) BOOL isSimulating;
 @property (nonatomic, assign, readwrite) CLLocationCoordinate2D activeWGS84Coordinate;
 @property (nonatomic, assign, readwrite) CLLocationDistance activeAltitude;
@@ -30,6 +30,9 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
 @property (nonatomic, assign) CLLocationDirection activeCourse;
 @property (nonatomic, assign) CLLocationSpeed activeSpeed;
 @property (nonatomic, assign) double wanderPhase;
+@property (nonatomic, assign) double microDriftPhase;
+@property (nonatomic, assign) CFAbsoluteTime lastNudgeTimestamp;
+@property (nonatomic, assign) uint64_t heartbeatTickCount;
 @property (nonatomic, strong, nullable) dispatch_source_t keepAliveTimer;
 @end
 
@@ -59,8 +62,6 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
 - (instancetype)init {
     self = [super init];
     if (self) {
-        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
-        _simQueue = dispatch_queue_create("com.research.syslocsim.simqueue", attr);
         Class simClass = NSClassFromString(@"CLSimulationManager");
         if (simClass) {
             _simManager = [[simClass alloc] init];
@@ -70,8 +71,13 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
         _lastTeleportCoordinate = kCLLocationCoordinate2DInvalid;
         _activeAltitude = 15.0;
         _activeAccuracy = 6.5;
+        _activeCourse = -1.0;
+        _activeSpeed = 0.0;
         _activeJitterMode = LocationJitterModeMicroDrift;
         _wanderPhase = 0.0;
+        _microDriftPhase = 0.0;
+        _lastNudgeTimestamp = 0.0;
+        _heartbeatTickCount = 0;
     }
     return self;
 }
@@ -118,6 +124,29 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
                                        error:nil];
 }
 
+#pragma mark - 构造完备 GNSS 特征的 CLLocation
+
+- (CLLocation *)buildGNSSLocationWithCoordinate:(CLLocationCoordinate2D)coord
+                                       altitude:(CLLocationDistance)altitude
+                             horizontalAccuracy:(CLLocationAccuracy)hAcc
+                                         course:(CLLocationDirection)course
+                                          speed:(CLLocationSpeed)speed
+                                      timestamp:(NSDate *)timestamp {
+    // 严格对齐 Kali 实测验证通过的标准 CLLocation 构造方式，保持 GPS 级精度 (<16m 且 verticalAccuracy > 0)
+    double safeHAcc = fmax(3.2, fmin(16.0, hAcc));
+    double safeVAcc = fmax(3.0, fmin(12.0, safeHAcc * 0.85));
+    double safeSpeed = (speed >= 0.0) ? speed : 0.0;
+    double safeCourse = (course >= 0.0 && course <= 360.0) ? course : -1.0;
+
+    return [[CLLocation alloc] initWithCoordinate:coord
+                                         altitude:altitude
+                               horizontalAccuracy:safeHAcc
+                                 verticalAccuracy:safeVAcc
+                                           course:safeCourse
+                                            speed:safeSpeed
+                                        timestamp:timestamp];
+}
+
 #pragma mark - 定位注入接口
 
 - (BOOL)startSimulationWithWGS84Coordinate:(CLLocationCoordinate2D)wgs84Coord
@@ -126,31 +155,62 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
                                 jitterMode:(LocationJitterMode)jitterMode
                               locationName:(nullable NSString *)locationName
                                      error:(NSError * _Nullable * _Nullable)error {
-    double clampedAcc = (accuracy >= 3.0 && accuracy <= 50.0) ? accuracy : 6.5;
+    double clampedAcc = (accuracy >= 3.0 && accuracy <= 20.0) ? accuracy : 6.2;
     self.activeJitterMode = jitterMode;
     self.activeLocationName = locationName;
     self.lastTeleportDate = [NSDate date];
     self.lastTeleportCoordinate = wgs84Coord;
+    self.lastNudgeTimestamp = 0.0;
+    self.activeCourse = -1.0;
+    self.activeSpeed = 0.0;
+
+    // 先同步激活后台音频保活，确保用户锁点后立刻上滑切去微信时绝不被挂起
+    [[BackgroundKeepAliveManager sharedManager] retainKeepAliveForReason:@"SinglePoint"];
 
     BOOL ok = [self pushSafeWithWGS84:wgs84Coord
                              altitude:altitude
                              accuracy:clampedAcc
                                course:-1.0
                                 speed:0.0
-                         forceRestart:YES
                                 error:error];
     if (ok) {
         [self persistActiveState];
-        [[BackgroundKeepAliveManager sharedManager] retainKeepAliveForReason:@"SinglePoint"];
+        [self scheduleLockBurstPulsesForAnchor:wgs84Coord altitude:altitude accuracy:clampedAcc];
         [self startKeepAliveTimer];
     }
     return ok;
 }
 
+/// 锁点瞬时 3 连发收敛脉冲（0s / +0.18s / +0.36s），快速冲刷腾讯 LBS SDK 卡尔曼滤波与旧缓存
+- (void)scheduleLockBurstPulsesForAnchor:(CLLocationCoordinate2D)anchor
+                                altitude:(CLLocationDistance)altitude
+                                accuracy:(CLLocationAccuracy)accuracy {
+    __weak typeof(self) weakSelf = self;
+    NSArray<NSNumber *> *delays = @[@0.18, @0.36];
+    for (NSNumber *d in delays) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.isSimulating) return;
+            if ([LocationSimEngine distanceFromCoordinate:strongSelf.activeWGS84Coordinate toCoordinate:anchor] > 2.0) {
+                return;
+            }
+            double slightAcc = fmax(3.8, fmin(12.0, accuracy + (((double)arc4random_uniform(10) - 5.0) * 0.08)));
+            [strongSelf pushOnMainWithWGS84:anchor
+                                   altitude:altitude
+                                   accuracy:slightAcc
+                                     course:-1.0
+                                      speed:0.0
+                             preserveAnchor:YES
+                                anchorCoord:anchor
+                                      error:nil];
+        });
+    }
+}
+
 - (BOOL)startSimulationWithWGS84Coordinate:(CLLocationCoordinate2D)wgs84Coord
                                   altitude:(CLLocationDistance)altitude
                                      error:(NSError * _Nullable * _Nullable)error {
-    double acc = 5.0 + (arc4random_uniform(50) / 10.0);
+    double acc = 4.8 + (arc4random_uniform(35) / 10.0);
     return [self startSimulationWithWGS84Coordinate:wgs84Coord
                                            altitude:altitude
                                  horizontalAccuracy:acc
@@ -164,7 +224,7 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
                                     course:(CLLocationDirection)course
                                      speed:(CLLocationSpeed)speed
                                      error:(NSError * _Nullable * _Nullable)error {
-    double acc = 4.8 + (arc4random_uniform(55) / 10.0);
+    double acc = 4.6 + (arc4random_uniform(40) / 10.0);
     return [self startSimulationWithWGS84Coordinate:wgs84Coord
                                            altitude:altitude
                                  horizontalAccuracy:acc
@@ -180,23 +240,13 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
                                      speed:(CLLocationSpeed)speed
                                      error:(NSError * _Nullable * _Nullable)error {
     [self stopKeepAliveTimer];
-    double clampedAcc = (accuracy >= 3.0 && accuracy <= 50.0) ? accuracy : 6.5;
-
-    BOOL shouldRestart = !self.isSimulating;
-    if (!shouldRestart && CLLocationCoordinate2DIsValid(self.activeWGS84Coordinate)) {
-        CLLocationDistance jump = [LocationSimEngine distanceFromCoordinate:self.activeWGS84Coordinate toCoordinate:wgs84Coord];
-        if (jump > 80.0) {
-            shouldRestart = YES;
-        }
-    }
-    BOOL ok = [self pushSafeWithWGS84:wgs84Coord
-                             altitude:altitude
-                             accuracy:clampedAcc
-                               course:course
-                                speed:speed
-                         forceRestart:shouldRestart
-                                error:error];
-    return ok;
+    double clampedAcc = (accuracy >= 3.0 && accuracy <= 20.0) ? accuracy : 6.2;
+    return [self pushSafeWithWGS84:wgs84Coord
+                          altitude:altitude
+                          accuracy:clampedAcc
+                            course:course
+                             speed:speed
+                             error:error];
 }
 
 - (BOOL)nudgeByEastMeters:(double)eastMeters
@@ -219,16 +269,17 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
     double dLon = eastMeters / (111320.0 * cosLat);
     CLLocationCoordinate2D next = CLLocationCoordinate2DMake(base.latitude + dLat, base.longitude + dLon);
 
+    self.lastNudgeTimestamp = CFAbsoluteTimeGetCurrent();
+    [[BackgroundKeepAliveManager sharedManager] retainKeepAliveForReason:@"SinglePoint"];
+
     BOOL ok = [self pushSafeWithWGS84:next
                              altitude:self.activeAltitude
                              accuracy:self.activeAccuracy
                                course:course
                                 speed:speed
-                         forceRestart:!self.isSimulating
                                 error:error];
     if (ok) {
         [self persistActiveState];
-        [[BackgroundKeepAliveManager sharedManager] retainKeepAliveForReason:@"SinglePoint"];
         if (!self.keepAliveTimer) {
             [self startKeepAliveTimer];
         }
@@ -241,27 +292,41 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
                  accuracy:(CLLocationAccuracy)accuracy
                    course:(CLLocationDirection)course
                     speed:(CLLocationSpeed)speed
-             forceRestart:(BOOL)forceRestart
                     error:(NSError * _Nullable * _Nullable)error {
     if ([NSThread isMainThread]) {
-        return [self pushOnQueueWithWGS84:wgs84Coord altitude:altitude accuracy:accuracy course:course speed:speed forceRestart:forceRestart error:error];
+        return [self pushOnMainWithWGS84:wgs84Coord
+                                altitude:altitude
+                                accuracy:accuracy
+                                  course:course
+                                   speed:speed
+                          preserveAnchor:NO
+                             anchorCoord:wgs84Coord
+                                   error:error];
     }
     __block BOOL ok = NO;
     __block NSError *localErr = nil;
     dispatch_sync(dispatch_get_main_queue(), ^{
-        ok = [self pushOnQueueWithWGS84:wgs84Coord altitude:altitude accuracy:accuracy course:course speed:speed forceRestart:forceRestart error:&localErr];
+        ok = [self pushOnMainWithWGS84:wgs84Coord
+                              altitude:altitude
+                              accuracy:accuracy
+                                course:course
+                                 speed:speed
+                        preserveAnchor:NO
+                           anchorCoord:wgs84Coord
+                                 error:&localErr];
     });
     if (error) *error = localErr;
     return ok;
 }
 
-- (BOOL)pushOnQueueWithWGS84:(CLLocationCoordinate2D)wgs84Coord
-                    altitude:(CLLocationDistance)altitude
-                    accuracy:(CLLocationAccuracy)accuracy
-                      course:(CLLocationDirection)course
-                       speed:(CLLocationSpeed)speed
-                forceRestart:(BOOL)forceRestart
-                       error:(NSError * _Nullable * _Nullable)error {
+- (BOOL)pushOnMainWithWGS84:(CLLocationCoordinate2D)wgs84Coord
+                   altitude:(CLLocationDistance)altitude
+                   accuracy:(CLLocationAccuracy)accuracy
+                     course:(CLLocationDirection)course
+                      speed:(CLLocationSpeed)speed
+             preserveAnchor:(BOOL)preserveAnchor
+                anchorCoord:(CLLocationCoordinate2D)anchorCoord
+                      error:(NSError * _Nullable * _Nullable)error {
     if (!CLLocationCoordinate2DIsValid(wgs84Coord)) {
         if (error) {
             *error = [NSError errorWithDomain:@"com.research.syslocsim"
@@ -288,105 +353,122 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
     }
 
     NSDate *now = [NSDate date];
-    CLLocation *loc = [[CLLocation alloc] initWithCoordinate:wgs84Coord
-                                                    altitude:altitude
-                                          horizontalAccuracy:accuracy
-                                            verticalAccuracy:fmax(4.0, accuracy * 1.15)
-                                                      course:course
-                                                       speed:speed
-                                                   timestamp:now];
+    CLLocation *loc = [self buildGNSSLocationWithCoordinate:wgs84Coord
+                                                   altitude:altitude
+                                         horizontalAccuracy:accuracy
+                                                     course:course
+                                                      speed:speed
+                                                  timestamp:now];
 
-    BOOL needsSessionStart = (!self.isSimulating || forceRestart);
-    if (needsSessionStart) {
-        if ([self.simManager respondsToSelector:@selector(stopLocationSimulation)]) {
-            [self.simManager stopLocationSimulation];
-        }
-        if ([self.simManager respondsToSelector:@selector(clearSimulatedLocations)]) {
-            [self.simManager clearSimulatedLocations];
-        }
-        if ([self.simManager respondsToSelector:@selector(setLocationDeliveryBehavior:)]) {
-            self.simManager.locationDeliveryBehavior = 2; // 立即下发
-        }
-        if ([self.simManager respondsToSelector:@selector(setLocationRepeatBehavior:)]) {
-            self.simManager.locationRepeatBehavior = 1; // 保持最后一个位置
-        }
-    } else {
-        if ([self.simManager respondsToSelector:@selector(clearSimulatedLocations)]) {
-            [self.simManager clearSimulatedLocations];
-        }
+    // 关键修复：切点/续推期间绝不调用 stopLocationSimulation（防止真实 Wi-Fi/基站坐标乘隙漏入微信），
+    // 且每次 clear + append 后必须配对调用 startLocationSimulation + flush，强制 iOS 17 locationd 即刻向新订阅客户端广播鲜活 GPS 点
+    if ([self.simManager respondsToSelector:@selector(setLocationDeliveryBehavior:)]) {
+        self.simManager.locationDeliveryBehavior = 2; // Immediate
     }
-
+    if ([self.simManager respondsToSelector:@selector(setLocationRepeatBehavior:)]) {
+        self.simManager.locationRepeatBehavior = 1;   // Repeat last
+    }
+    if ([self.simManager respondsToSelector:@selector(setLocationInterval:)]) {
+        self.simManager.locationInterval = 0.5;
+    }
+    if ([self.simManager respondsToSelector:@selector(clearSimulatedLocations)]) {
+        [self.simManager clearSimulatedLocations];
+    }
     if ([self.simManager respondsToSelector:@selector(appendSimulatedLocation:)]) {
         [self.simManager appendSimulatedLocation:loc];
     }
     if ([self.simManager respondsToSelector:@selector(flush)]) {
         [self.simManager flush];
     }
-    if (needsSessionStart && [self.simManager respondsToSelector:@selector(startLocationSimulation)]) {
+    if ([self.simManager respondsToSelector:@selector(startLocationSimulation)]) {
         [self.simManager startLocationSimulation];
-        if ([self.simManager respondsToSelector:@selector(flush)]) {
-            [self.simManager flush];
-        }
+    }
+    if ([self.simManager respondsToSelector:@selector(flush)]) {
+        [self.simManager flush];
     }
 
     self.isSimulating = YES;
-    self.activeWGS84Coordinate = wgs84Coord;
+    self.activeWGS84Coordinate = preserveAnchor ? anchorCoord : wgs84Coord;
     self.activeAltitude = altitude;
-    self.activeAccuracy = accuracy;
-    self.activeCourse = course;
-    self.activeSpeed = speed;
+    if (!preserveAnchor) {
+        self.activeAccuracy = accuracy;
+        self.activeCourse = course;
+        self.activeSpeed = speed;
+    }
     self.lastInjectionDate = now;
     return YES;
 }
 
 - (void)startKeepAliveTimer {
     [self stopKeepAliveTimer];
+    self.heartbeatTickCount = 0;
+    // 0.6s (~1.67 Hz) 拟真 GNSS 硬件帧率持续推送，确保微信 1.5s 短窗口采样期内必收到 2~3 帧鲜活 GPS
     self.keepAliveTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(self.keepAliveTimer,
-                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
-                              (uint64_t)(1.2 * NSEC_PER_SEC),
-                              (uint64_t)(0.15 * NSEC_PER_SEC));
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.60 * NSEC_PER_SEC)),
+                              (uint64_t)(0.60 * NSEC_PER_SEC),
+                              (uint64_t)(0.03 * NSEC_PER_SEC));
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(self.keepAliveTimer, ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || !strongSelf.isSimulating || !CLLocationCoordinate2DIsValid(strongSelf.activeWGS84Coordinate)) {
             return;
         }
+
+        strongSelf.heartbeatTickCount++;
+        if ((strongSelf.heartbeatTickCount % 4) == 0) {
+            [[BackgroundKeepAliveManager sharedManager] ensureKeepAliveActive];
+        }
+
+        // 若正在拖动虚拟摇杆（0.8s 内有主动步进），不覆盖摇杆实时速度与航向
+        if ((CFAbsoluteTimeGetCurrent() - strongSelf.lastNudgeTimestamp) < 0.80) {
+            return;
+        }
+        // 松开摇杆后自动归零静止速度与航向，消除“站在原地但 speed>0”的异常动力学特征
+        strongSelf.activeSpeed = 0.0;
+        strongSelf.activeCourse = -1.0;
+
         CLLocationCoordinate2D base = strongSelf.activeWGS84Coordinate;
         CLLocationCoordinate2D target = base;
         double acc = strongSelf.activeAccuracy;
-        CLLocationSpeed spd = strongSelf.activeSpeed;
-        CLLocationDirection crs = strongSelf.activeCourse;
+        CLLocationSpeed spd = 0.0;
+        CLLocationDirection crs = -1.0;
 
         if (strongSelf.activeJitterMode == LocationJitterModeMicroDrift) {
-            // ±0.5m 真实 GPS 微抖动 + 鲜活时间戳，突破腾讯/微信定位 SDK 的 distanceFilter 静止去重
-            double dLat = (((double)arc4random_uniform(1000) / 1000.0) - 0.5) * 0.000008;
-            double dLon = (((double)arc4random_uniform(1000) / 1000.0) - 0.5) * 0.000008;
-            target = CLLocationCoordinate2DMake(base.latitude + dLat, base.longitude + dLon);
-            acc = fmax(4.0, fmin(15.0, acc + ((double)arc4random_uniform(10) - 4.5) * 0.15));
+            // 连续平滑载波相位微漂（半径 0.20~0.48m），避免无关联瞬移跳点，同时突破腾讯 LBS 静止缓存去重
+            strongSelf.microDriftPhase += 0.38 + ((double)arc4random_uniform(12) / 100.0);
+            double radiusM = 0.22 + 0.24 * (0.5 + 0.5 * sin(strongSelf.microDriftPhase * 0.43));
+            double northM = radiusM * cos(strongSelf.microDriftPhase);
+            double eastM  = radiusM * sin(strongSelf.microDriftPhase);
+            double cosLat = fmax(0.2, cos(base.latitude * M_PI / 180.0));
+            target = CLLocationCoordinate2DMake(base.latitude + northM / 111320.0,
+                                                base.longitude + eastM / (111320.0 * cosLat));
+            spd = 0.08;
+            acc = fmax(4.0, fmin(11.5, acc + ((double)arc4random_uniform(10) - 4.5) * 0.12));
         } else if (strongSelf.activeJitterMode == LocationJitterModeWalkingWander) {
-            // 3~8m 自然徘徊漫步轨迹
-            strongSelf.wanderPhase += 0.35 + ((double)arc4random_uniform(20) / 100.0);
-            double radiusMeters = 3.0 + 3.5 * (0.5 + 0.5 * sin(strongSelf.wanderPhase * 0.37));
+            // 3~7m 自然徘徊漫步轨迹
+            strongSelf.wanderPhase += 0.22 + ((double)arc4random_uniform(12) / 100.0);
+            double radiusMeters = 3.0 + 3.2 * (0.5 + 0.5 * sin(strongSelf.wanderPhase * 0.37));
             double northM = radiusMeters * cos(strongSelf.wanderPhase);
             double eastM  = radiusMeters * sin(strongSelf.wanderPhase);
             double cosLat = fmax(0.2, cos(base.latitude * M_PI / 180.0));
             target = CLLocationCoordinate2DMake(base.latitude + northM / 111320.0,
                                                 base.longitude + eastM / (111320.0 * cosLat));
-            spd = 1.1;
+            spd = 1.05;
             crs = fmod((strongSelf.wanderPhase * 180.0 / M_PI) + 90.0, 360.0);
-            acc = fmax(4.5, fmin(12.0, acc + ((double)arc4random_uniform(10) - 4.5) * 0.18));
+            acc = fmax(4.5, fmin(11.0, acc + ((double)arc4random_uniform(10) - 4.5) * 0.15));
+        } else {
+            acc = fmax(4.0, fmin(10.0, acc + ((double)arc4random_uniform(10) - 4.5) * 0.06));
         }
 
-        [strongSelf pushOnQueueWithWGS84:target
-                                altitude:strongSelf.activeAltitude
-                                accuracy:acc
-                                  course:crs
-                                   speed:spd
-                            forceRestart:NO
-                                   error:nil];
-        // 保持锚点不漂移
-        strongSelf.activeWGS84Coordinate = base;
+        [strongSelf pushOnMainWithWGS84:target
+                               altitude:strongSelf.activeAltitude
+                               accuracy:acc
+                                 course:crs
+                                  speed:spd
+                         preserveAnchor:YES
+                            anchorCoord:base
+                                  error:nil];
     });
     dispatch_resume(self.keepAliveTimer);
 }
@@ -430,6 +512,8 @@ static NSString *const kPersistedSinglePointKey = @"SysLocSim_ActiveSinglePoint_
         self.isSimulating = NO;
         self.activeWGS84Coordinate = kCLLocationCoordinate2DInvalid;
         self.activeLocationName = nil;
+        self.activeSpeed = 0.0;
+        self.activeCourse = -1.0;
         ok = YES;
     };
     if ([NSThread isMainThread]) {
